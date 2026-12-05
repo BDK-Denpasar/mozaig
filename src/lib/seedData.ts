@@ -671,6 +671,7 @@ export const SEED_USERS: Array<{
   lastLoginAt: string;
 }> = [
   { fullName: 'Dr. H. Ahmad Fauzi, M.Ag.', role: 'ketua_tim', areaCode: 'ADMIN', lastLoginAt: '2026-12-04T08:00:00.000Z' },
+  { fullName: 'Dra. Ni Wayan Suryani, M.Pd.', role: 'sekretaris', areaCode: 'SEKRETARIS', lastLoginAt: '2026-12-04T07:50:00.000Z' },
   { fullName: 'I Made Suardika, M.Pd.', role: 'koordinator', areaCode: 'AREA_1', lastLoginAt: '2026-12-04T06:25:00.000Z' },
   { fullName: 'Ni Luh Putu Ratna Dewi, S.Kom.', role: 'koordinator', areaCode: 'AREA_2', lastLoginAt: '2026-12-04T04:15:00.000Z' },
   { fullName: 'I Wayan Gede Mahendra, S.Sos.', role: 'koordinator', areaCode: 'AREA_3', lastLoginAt: '2026-12-01T09:25:00.000Z' },

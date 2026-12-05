@@ -102,6 +102,15 @@ const FALLBACK_OPTIONS: LoginOption[] = [
     isAdmin: false,
   },
   {
+    code: 'SEKRETARIS',
+    roman: 'SEK',
+    title: 'Sekretaris Tim ZI',
+    fullLabel: 'Sekretaris Tim ZI',
+    subtitle: 'Approval edit TW, validasi & ekspor arsip',
+    indicatorCount: 36,
+    isAdmin: true,
+  },
+  {
     code: 'ADMIN',
     roman: 'ZI',
     title: 'Ketua Tim ZI',
@@ -226,8 +235,15 @@ export function LoginView({ onLoginSuccess }: LoginViewProps) {
     }
   };
 
-  const areaOptions = options.filter((o) => !o.isAdmin);
-  const adminOption = options.find((o) => o.isAdmin) ?? FALLBACK_OPTIONS[6];
+  const areaOptions = options.filter(
+    (o) => o.code !== 'ADMIN' && o.code !== 'SEKRETARIS'
+  );
+  const sekretarisOption =
+    options.find((o) => o.code === 'SEKRETARIS') ??
+    FALLBACK_OPTIONS.find((o) => o.code === 'SEKRETARIS')!;
+  const adminOption =
+    options.find((o) => o.code === 'ADMIN') ??
+    FALLBACK_OPTIONS.find((o) => o.code === 'ADMIN')!;
 
   return (
     <div className="min-h-screen flex flex-col bg-gradient-to-b from-[#EBF3EE] via-[#F4F8F5] to-[#E6EFEA] text-[#1A1A1A]">
@@ -313,7 +329,7 @@ export function LoginView({ onLoginSuccess }: LoginViewProps) {
                       />
                       <div>
                         <h2 className="text-base sm:text-lg font-extrabold font-display text-[#0A3A24] tracking-tight">
-                          Login Koordinator Area &amp; Ketua Tim ZI
+                          Login Koordinator Area, Sekretaris &amp; Ketua Tim ZI
                         </h2>
                         <p className="mt-0.5 text-xs sm:text-[13px] text-[#5A5A5A] leading-snug">
                           Pilih tombol Area di bawah ini untuk mengisi Nama Lengkap dan PIN. Setelah
@@ -363,33 +379,60 @@ export function LoginView({ onLoginSuccess }: LoginViewProps) {
                       })}
                     </div>
 
-                    {/* 7th Button: Ketua Tim ZI / Admin */}
-                    <button
-                      type="button"
-                      onClick={() => handleSelectOption(adminOption)}
-                      className="group w-full text-left bg-gradient-to-r from-emerald-900 via-[#0A5A2E] to-teal-800 hover:from-emerald-950 hover:via-[#074221] hover:to-teal-900 text-white rounded-xl p-4 sm:p-4.5 border-2 border-[#D4AF37] shadow-sm hover:shadow-md hover:-translate-y-0.5 transition-all duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#C9A227] focus-visible:ring-offset-2 cursor-pointer"
-                    >
-                      <div className="flex items-center justify-between gap-4">
-                        <div className="flex items-center gap-3.5 min-w-0">
-                          <div className="w-10 h-10 rounded-xl bg-[#D4AF37]/20 border border-[#F4E3A1]/80 flex items-center justify-center shrink-0">
-                            <ShieldCheck className="w-5 h-5 text-[#F4E3A1]" aria-hidden="true" />
+                    {/* Executive Approver Row: Sekretaris Tim ZI + Ketua Tim ZI / Admin */}
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      <button
+                        type="button"
+                        onClick={() => handleSelectOption(sekretarisOption)}
+                        className="group w-full text-left bg-gradient-to-r from-[#0B5C4A] via-[#0B5E39] to-[#0A4E3B] hover:from-[#084437] hover:via-[#08462A] hover:to-[#073A2C] text-white rounded-xl p-4 border-2 border-[#D4AF37]/85 shadow-sm hover:shadow-md hover:-translate-y-0.5 transition-all duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#C9A227] focus-visible:ring-offset-2 cursor-pointer"
+                      >
+                        <div className="flex items-center justify-between gap-3">
+                          <div className="flex items-center gap-3 min-w-0">
+                            <div className="w-9 h-9 rounded-xl bg-[#D4AF37]/20 border border-[#F4E3A1]/80 flex items-center justify-center shrink-0">
+                              <UserCheck className="w-4.5 h-4.5 text-[#F4E3A1]" aria-hidden="true" />
+                            </div>
+                            <div className="min-w-0">
+                              <p className="text-sm font-extrabold font-display text-white leading-tight">
+                                {sekretarisOption.fullLabel}
+                              </p>
+                              <p className="text-[11px] text-emerald-100/90 mt-0.5 leading-snug">
+                                Approval izin edit TW, validasi 6 area, laporan &amp; arsip
+                              </p>
+                            </div>
                           </div>
-                          <div className="min-w-0">
-                            <p className="text-sm sm:text-base font-extrabold font-display text-white">
-                              {adminOption.fullLabel}
-                            </p>
-                            <p className="text-[11.5px] sm:text-xs text-emerald-100/90 mt-0.5 leading-snug">
-                              Validasi 36 indikator semua area, dashboard menyeluruh, laporan
-                              triwulan &amp; pengaturan PIN/bobot LKE
-                            </p>
-                          </div>
+                          <ArrowRight
+                            className="w-4 h-4 text-[#F4E3A1] group-hover:translate-x-1 transition-transform shrink-0"
+                            aria-hidden="true"
+                          />
                         </div>
-                        <ArrowRight
-                          className="w-5 h-5 text-[#F4E3A1] group-hover:translate-x-1 transition-transform shrink-0"
-                          aria-hidden="true"
-                        />
-                      </div>
-                    </button>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => handleSelectOption(adminOption)}
+                        className="group w-full text-left bg-gradient-to-r from-emerald-900 via-[#0A5A2E] to-teal-800 hover:from-emerald-950 hover:via-[#074221] hover:to-teal-900 text-white rounded-xl p-4 border-2 border-[#D4AF37] shadow-sm hover:shadow-md hover:-translate-y-0.5 transition-all duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#C9A227] focus-visible:ring-offset-2 cursor-pointer"
+                      >
+                        <div className="flex items-center justify-between gap-3">
+                          <div className="flex items-center gap-3 min-w-0">
+                            <div className="w-9 h-9 rounded-xl bg-[#D4AF37]/20 border border-[#F4E3A1]/80 flex items-center justify-center shrink-0">
+                              <ShieldCheck className="w-4.5 h-4.5 text-[#F4E3A1]" aria-hidden="true" />
+                            </div>
+                            <div className="min-w-0">
+                              <p className="text-sm font-extrabold font-display text-white leading-tight">
+                                {adminOption.fullLabel}
+                              </p>
+                              <p className="text-[11px] text-emerald-100/90 mt-0.5 leading-snug">
+                                Approval, validasi semua area &amp; pengaturan PIN/bobot LKE
+                              </p>
+                            </div>
+                          </div>
+                          <ArrowRight
+                            className="w-4 h-4 text-[#F4E3A1] group-hover:translate-x-1 transition-transform shrink-0"
+                            aria-hidden="true"
+                          />
+                        </div>
+                      </button>
+                    </div>
                   </div>
 
                   {/* Compact LKE Score Weight Formula Bar */}
@@ -419,9 +462,11 @@ export function LoginView({ onLoginSuccess }: LoginViewProps) {
                           {selected.fullLabel}
                         </p>
                         <p className="text-xs text-emerald-100/90">
-                          {selected.isAdmin
-                            ? 'Hak akses penuh: Validasi & Pengaturan Semua Area'
-                            : `Langsung membuka formulir Self-Assessment (${selected.indicatorCount} indikator)`}
+                          {selected.code === 'ADMIN'
+                            ? 'Hak akses penuh: Approval, Validasi & Pengaturan Semua Area'
+                            : selected.code === 'SEKRETARIS'
+                              ? 'Approval buka kunci TW, validasi 36 indikator & ekspor arsip'
+                              : `Langsung membuka formulir Self-Assessment (${selected.indicatorCount} indikator)`}
                         </p>
                       </div>
                     </div>
@@ -480,9 +525,11 @@ export function LoginView({ onLoginSuccess }: LoginViewProps) {
                           value={fullName}
                           onChange={(e) => setFullName(e.target.value)}
                           placeholder={
-                            selected.isAdmin
+                            selected.code === 'ADMIN'
                               ? 'Contoh: Dr. H. Ahmad Fauzi, M.Ag.'
-                              : 'Contoh: I Made Suardika, M.Pd.'
+                              : selected.code === 'SEKRETARIS'
+                                ? 'Contoh: Dra. Ni Wayan Suryani, M.Pd.'
+                                : 'Contoh: I Made Suardika, M.Pd.'
                           }
                           className="w-full h-12 pl-10 pr-4 rounded-xl border border-[#C6D6CC] bg-white text-[15px] text-[#1A1A1A] placeholder:text-slate-400 focus:outline-none focus:border-[#0E7A3E] focus:ring-2 focus:ring-[#0E7A3E]/20"
                         />
@@ -497,7 +544,12 @@ export function LoginView({ onLoginSuccess }: LoginViewProps) {
                         htmlFor="mozaig-pin"
                         className="block text-sm font-semibold text-[#1A1A1A] mb-1.5"
                       >
-                        PIN {selected.isAdmin ? 'Ketua Tim ZI' : `Koordinator Area ${selected.roman}`}
+                        PIN{' '}
+                        {selected.code === 'ADMIN'
+                          ? 'Ketua Tim ZI'
+                          : selected.code === 'SEKRETARIS'
+                            ? 'Sekretaris Tim ZI'
+                            : `Koordinator Area ${selected.roman}`}
                       </label>
                       <div className="relative">
                         <KeyRound
@@ -537,9 +589,11 @@ export function LoginView({ onLoginSuccess }: LoginViewProps) {
                         <span>
                           {submitting
                             ? 'Memverifikasi PIN...'
-                            : selected.isAdmin
+                            : selected.code === 'ADMIN'
                               ? 'Masuk sebagai Ketua Tim ZI'
-                              : `Masuk ke Form Area ${selected.roman}`}
+                              : selected.code === 'SEKRETARIS'
+                                ? 'Masuk sebagai Sekretaris Tim ZI'
+                                : `Masuk ke Form Area ${selected.roman}`}
                         </span>
                         {!submitting && <ArrowRight className="w-4 h-4" aria-hidden="true" />}
                       </button>

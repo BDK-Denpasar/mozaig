@@ -12,6 +12,7 @@ import {
   X,
 } from 'lucide-react';
 import { ApiError, mozaigApi } from '../lib/api';
+import { isApproverRole } from '../types/mozaig';
 import type { AnnouncementRecord, AnnouncementScope, SessionUser } from '../types/mozaig';
 
 const SCOPE_OPTIONS: Array<{ value: AnnouncementScope; label: string }> = [
@@ -39,7 +40,7 @@ export function AnnouncementManagerModal({
   onRefresh,
   onUnauthorized,
 }: AnnouncementManagerModalProps) {
-  const isAdmin = user.role === 'ketua_tim';
+  const isAdmin = isApproverRole(user.role);
   const defaultScope: AnnouncementScope = isAdmin
     ? 'GLOBAL'
     : (user.areaCode as AnnouncementScope);

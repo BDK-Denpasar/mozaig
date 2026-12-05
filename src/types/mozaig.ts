@@ -6,9 +6,13 @@ export type AreaCode =
   | 'AREA_5'
   | 'AREA_6';
 
-export type LoginTargetCode = AreaCode | 'ADMIN';
+export type LoginTargetCode = AreaCode | 'SEKRETARIS' | 'ADMIN';
 
-export type UserRole = 'koordinator' | 'ketua_tim';
+export type UserRole = 'koordinator' | 'sekretaris' | 'ketua_tim';
+
+export function isApproverRole(role: UserRole): boolean {
+  return role === 'ketua_tim' || role === 'sekretaris';
+}
 
 export type QuarterCode = 'TW1' | 'TW2' | 'TW3' | 'TW4';
 export type QuarterFilter = QuarterCode | 'ALL';
@@ -18,6 +22,38 @@ export type ValidationStatus = 'menunggu' | 'tervalidasi' | 'revisi';
 export type QuarterStatus = 'belum_mulai' | 'berjalan' | 'selesai';
 export type CompletenessStatus = 'sudah_lengkap' | 'belum_lengkap' | 'belum_ada';
 export type WbbmReqStatus = 'terpenuhi' | 'proses' | 'perhatian';
+export type QuarterLockStatus =
+  | 'draft'
+  | 'submitted'
+  | 'unlock_requested'
+  | 'unlocked';
+
+export interface QuarterLockLogEntry {
+  action: 'submit' | 'request_unlock' | 'approve_unlock' | 'reject_unlock' | 'relock';
+  byName: string;
+  byRoleLabel: string;
+  note: string;
+  at: string;
+}
+
+export interface QuarterLockRecord {
+  areaCode: AreaCode;
+  areaRoman: string;
+  areaName: string;
+  quarterCode: QuarterCode;
+  status: QuarterLockStatus;
+  submitCount: number;
+  submittedBy: string | null;
+  submittedAt: string | null;
+  unlockReason: string;
+  unlockRequestedBy: string | null;
+  unlockRequestedAt: string | null;
+  reviewedBy: string | null;
+  reviewedByRole: string | null;
+  reviewedAt: string | null;
+  reviewNote: string;
+  history: QuarterLockLogEntry[];
+}
 
 export interface LoginOption {
   code: LoginTargetCode;
@@ -250,6 +286,8 @@ export interface QuarterlyReportRow {
   weakestArea: { code: AreaCode; roman: string; name: string; scorePct: number } | null;
   isComplete: boolean;
   statusLabel: 'Lengkap' | 'Belum Lengkap';
+  lockedAreasCount: number;
+  pendingUnlockCount: number;
 }
 
 export interface QuarterlyReportDetail {
@@ -274,6 +312,8 @@ export interface QuarterlyReportDetail {
     updatedAt: string | null;
   }>;
   restrictedToArea: AreaCode | null;
+  locks: QuarterLockRecord[];
+  wbbmRequirements: WbbmRequirement[];
 }
 
 export interface PinAccountSummary {

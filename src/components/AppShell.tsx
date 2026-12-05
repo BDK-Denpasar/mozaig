@@ -11,6 +11,7 @@ import {
   Settings,
   X,
 } from 'lucide-react';
+import { isApproverRole } from '../types/mozaig';
 import type { SessionUser } from '../types/mozaig';
 import { BaliHeaderOverlay, KemenagLogo } from './BaliOrnament';
 import { OfficialFooter } from './OfficialFooter';
@@ -39,7 +40,14 @@ export function AppShell({
   children,
 }: AppShellProps) {
   const [mobileDrawerOpen, setMobileDrawerOpen] = useState(false);
-  const isAdmin = user.role === 'ketua_tim';
+  const isKetua = user.role === 'ketua_tim';
+  const isApprover = isApproverRole(user.role);
+  const roleLabel =
+    user.role === 'ketua_tim'
+      ? 'Ketua Tim ZI / Admin'
+      : user.role === 'sekretaris'
+        ? 'Sekretaris Tim ZI'
+        : `Koordinator Area ${user.areaRoman}`;
 
   const navItems: Array<{
     id: NavTab;
@@ -55,8 +63,8 @@ export function AppShell({
     },
     {
       id: 'assessment',
-      label: isAdmin ? 'Self-Assessment' : `Self-Assessment Area Saya`,
-      shortLabel: isAdmin ? 'Isi LKE' : `Area ${user.areaRoman}`,
+      label: isApprover ? 'Self-Assessment' : `Self-Assessment Area Saya`,
+      shortLabel: isApprover ? 'Isi LKE' : `Area ${user.areaRoman}`,
       icon: ClipboardCheck,
     },
     {
@@ -79,7 +87,7 @@ export function AppShell({
     },
     {
       id: 'settings',
-      label: isAdmin ? 'Pengaturan' : 'Pengaturan / Bobot',
+      label: isKetua ? 'Pengaturan' : 'Pengaturan / Bobot',
       shortLabel: 'Atur',
       icon: Settings,
     },
@@ -195,11 +203,9 @@ export function AppShell({
 
           {/* Compact Role Summary Box at Bottom of Sidebar */}
           <div className="m-3 p-3.5 rounded-xl bg-[#06381C]/70 border border-[#C9A227]/35 text-xs space-y-1">
-            <p className="text-[11px] text-[#F4E3A1] font-semibold">
-              {isAdmin ? 'Ketua Tim ZI / Admin' : `Koordinator Area ${user.areaRoman}`}
-            </p>
+            <p className="text-[11px] text-[#F4E3A1] font-semibold">{roleLabel}</p>
             <p className="text-white font-semibold truncate">{user.fullName}</p>
-            {!isAdmin && (
+            {!isApprover && (
               <p className="text-[11px] text-[#CFE6D8] leading-snug line-clamp-2">
                 {user.areaName}
               </p>

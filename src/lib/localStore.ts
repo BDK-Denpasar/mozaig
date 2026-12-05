@@ -11,38 +11,42 @@ import {
   SEED_USERS,
   SEED_WBBM_REQUIREMENTS,
 } from './seedData';
-import type {
-  AnnouncementRecord,
-  AnnouncementScope,
-  AreaCode,
-  AreaDefinition,
-  AreaSummaryMetric,
-  CompletenessStatus,
-  DashboardPayload,
-  IndicatorStatus,
-  IndicatorWithAssessment,
-  LoginOption,
-  LoginTargetCode,
-  MilestoneRecord,
-  PinAccountSummary,
-  QuarterCode,
-  QuarterFilter,
-  QuarterlyReportDetail,
-  QuarterlyReportRow,
-  QuarterRecord,
-  QuarterStatus,
-  ReminderRecord,
-  SessionUser,
-  SettingsPayload,
-  UserDirectoryEntry,
-  UserRole,
-  ValidationStatus,
-  WbbmRequirement,
-  WbbmReqStatus,
+import {
+  isApproverRole,
+  type AnnouncementRecord,
+  type AnnouncementScope,
+  type AreaCode,
+  type AreaDefinition,
+  type AreaSummaryMetric,
+  type CompletenessStatus,
+  type DashboardPayload,
+  type IndicatorStatus,
+  type IndicatorWithAssessment,
+  type LoginOption,
+  type LoginTargetCode,
+  type MilestoneRecord,
+  type PinAccountSummary,
+  type QuarterCode,
+  type QuarterFilter,
+  type QuarterLockLogEntry,
+  type QuarterLockRecord,
+  type QuarterLockStatus,
+  type QuarterlyReportDetail,
+  type QuarterlyReportRow,
+  type QuarterRecord,
+  type QuarterStatus,
+  type ReminderRecord,
+  type SessionUser,
+  type SettingsPayload,
+  type UserDirectoryEntry,
+  type UserRole,
+  type ValidationStatus,
+  type WbbmRequirement,
+  type WbbmReqStatus,
 } from '../types/mozaig';
 
 const STORAGE_KEY = 'mozaig_bdk_dps_store_v1';
-const SCHEMA_VERSION = 1;
+const SCHEMA_VERSION = 2;
 const VALID_AREA_CODES: AreaCode[] = [
   'AREA_1',
   'AREA_2',
@@ -51,7 +55,7 @@ const VALID_AREA_CODES: AreaCode[] = [
   'AREA_5',
   'AREA_6',
 ];
-const VALID_LOGIN_TARGETS: LoginTargetCode[] = [...VALID_AREA_CODES, 'ADMIN'];
+const VALID_LOGIN_TARGETS: LoginTargetCode[] = [...VALID_AREA_CODES, 'SEKRETARIS', 'ADMIN'];
 const VALID_QUARTER_CODES: QuarterCode[] = ['TW1', 'TW2', 'TW3', 'TW4'];
 const VALID_INDICATOR_STATUSES: IndicatorStatus[] = [
   'ya',
@@ -78,10 +82,16 @@ const VALID_ANNOUNCEMENT_SCOPES: AnnouncementScope[] = [
   'GLOBAL',
   ...VALID_AREA_CODES,
 ];
+const VALID_LOCK_STATUSES: QuarterLockStatus[] = [
+  'draft',
+  'submitted',
+  'unlock_requested',
+  'unlocked',
+];
 const SESSION_TTL_MS = 12 * 60 * 60 * 1000; // 12 hours
 
 const ANNOUNCEMENT_SCOPE_LABELS: Record<AnnouncementScope, string> = {
-  GLOBAL: 'Umum (Ketua Tim ZI)',
+  GLOBAL: 'Umum (Ketua / Sekretaris Tim ZI)',
   AREA_1: 'Area I · Manajemen Perubahan',
   AREA_2: 'Area II · Penataan Tatalaksana',
   AREA_3: 'Area III · SDM Aparatur',
@@ -206,6 +216,23 @@ interface StoredAnnouncement {
   updatedAt: string;
 }
 
+interface StoredQuarterLock {
+  areaCode: AreaCode;
+  quarterCode: QuarterCode;
+  status: QuarterLockStatus;
+  submitCount: number;
+  submittedBy: string | null;
+  submittedAt: string | null;
+  unlockReason: string;
+  unlockRequestedBy: string | null;
+  unlockRequestedAt: string | null;
+  reviewedBy: string | null;
+  reviewedByRole: string | null;
+  reviewedAt: string | null;
+  reviewNote: string;
+  history: QuarterLockLogEntry[];
+}
+
 interface StoredSettings {
   weightHasil: number;
   hasilMode: 'auto' | 'manual';
@@ -226,6 +253,7 @@ interface MozaigDatabase {
   users: StoredUser[];
   quarters: StoredQuarter[];
   assessments: StoredAssessment[];
+  quarterLocks: StoredQuarterLock[];
   milestones: StoredMilestone[];
   reminders: StoredReminder[];
   wbbmRequirements: WbbmRequirement[];
@@ -358,11 +386,6 @@ function hashPin(pin: string): { hash: string; salt: string } {
   return { hash: derivePinHash(pin, salt), salt };
 }
 
-function getInitialTrialPin(index: number, isAdmin: boolean): string {
-  const digit = isAdmin ? '9' : String(index);
-  return digit.repeat(4);
-}
-
 function round2(n: number): number {
   return Math.round((n + Number.EPSILON) * 100) / 100;
 }
@@ -378,11 +401,90 @@ export function scoreToGrade(score: number): 'A' | 'B' | 'C' | 'D' {
   return 'D';
 }
 
+function roleDisplayLabel(role: UserRole, areaRoman?: string): string {
+  if (role === 'ketua_tim') return 'Ketua Tim ZI';
+  if (role === 'sekretaris') return 'Sekretaris Tim ZI';
+  return areaRoman ? `Koordinator Area ${areaRoman}` : 'Koordinator Area';
+}
+
+// Indicator lookup map (canonical 36 WBBM indicators)
+const INDICATOR_BY_ID = new Map(SEED_INDICATORS.map((ind) => [ind.id, ind]));
+const INDICATOR_COUNT_BY_AREA = new Map<AreaCode, number>();
+for (const ind of SEED_INDICATORS) {
+  INDICATOR_COUNT_BY_AREA.set(
+    ind.areaCode,
+    (INDICATOR_COUNT_BY_AREA.get(ind.areaCode) ?? 0) + 1
+  );
+}
+
+const DEFAULT_COORDINATOR_NAMES: Record<AreaCode, string> = {
+  AREA_1: 'I Made Suardika, M.Pd.',
+  AREA_2: 'Ni Luh Putu Ratna Dewi, S.Kom.',
+  AREA_3: 'I Wayan Gede Mahendra, S.Sos.',
+  AREA_4: 'Ni Ketut Sri Wahyuni, S.E., M.Si.',
+  AREA_5: 'Drs. I Nyoman Budiarta',
+  AREA_6: 'Ida Ayu Komang Kartika, M.A.',
+};
+
+const SEED_SUBMIT_DATES: Record<QuarterCode, string> = {
+  TW1: '2026-03-27T09:30:00.000Z',
+  TW2: '2026-06-26T11:00:00.000Z',
+  TW3: '2026-09-28T15:00:00.000Z',
+  TW4: '2026-12-04T08:00:00.000Z',
+};
+
+function buildDefaultQuarterLocks(assessments: StoredAssessment[]): StoredQuarterLock[] {
+  const locks: StoredQuarterLock[] = [];
+  for (const q of VALID_QUARTER_CODES) {
+    for (const a of SEED_AREAS) {
+      const total = INDICATOR_COUNT_BY_AREA.get(a.code) ?? 0;
+      const filled = assessments.filter(
+        (asmt) =>
+          asmt.quarterCode === q &&
+          INDICATOR_BY_ID.get(asmt.indicatorId)?.areaCode === a.code
+      ).length;
+
+      // Completed historical quarters (TW1-TW3) that are 100% filled start locked (1x submitted)
+      const isHistoricalLocked = q !== 'TW4' && filled >= total && total > 0;
+      const submitAt = SEED_SUBMIT_DATES[q];
+      const coordName = DEFAULT_COORDINATOR_NAMES[a.code];
+
+      locks.push({
+        areaCode: a.code,
+        quarterCode: q,
+        status: isHistoricalLocked ? 'submitted' : 'draft',
+        submitCount: isHistoricalLocked ? 1 : 0,
+        submittedBy: isHistoricalLocked ? coordName : null,
+        submittedAt: isHistoricalLocked ? submitAt : null,
+        unlockReason: '',
+        unlockRequestedBy: null,
+        unlockRequestedAt: null,
+        reviewedBy: null,
+        reviewedByRole: null,
+        reviewedAt: null,
+        reviewNote: '',
+        history: isHistoricalLocked
+          ? [
+              {
+                action: 'submit',
+                byName: coordName,
+                byRoleLabel: `Koordinator Area ${a.roman}`,
+                note: `Submit final ${q.replace('TW', 'TW ')} (${filled}/${total} indikator) — terkunci sebagai arsip.`,
+                at: submitAt,
+              },
+            ]
+          : [],
+      });
+    }
+  }
+  return locks;
+}
+
 function createInitialDatabase(): MozaigDatabase {
   const now = new Date().toISOString();
 
   const areaPins: StoredPinAccount[] = SEED_AREAS.map((a, idx) => {
-    const trial = getInitialTrialPin(idx + 1, false);
+    const trial = String(idx + 1).repeat(4);
     const { hash, salt } = hashPin(trial);
     return {
       code: a.code,
@@ -395,7 +497,20 @@ function createInitialDatabase(): MozaigDatabase {
       updatedBy: 'Sistem Awal',
     };
   });
-  const adminHashed = hashPin(getInitialTrialPin(9, true));
+
+  const sekHashed = hashPin('8888');
+  areaPins.push({
+    code: 'SEKRETARIS',
+    roman: 'SK',
+    label: 'Sekretaris Tim ZI',
+    pinHash: sekHashed.hash,
+    pinSalt: sekHashed.salt,
+    isDefaultPin: true,
+    updatedAt: now,
+    updatedBy: 'Sistem Awal',
+  });
+
+  const adminHashed = hashPin('9999');
   areaPins.push({
     code: 'ADMIN',
     roman: 'ZI',
@@ -437,6 +552,8 @@ function createInitialDatabase(): MozaigDatabase {
     updatedByUserId: null,
     updatedAt: a.updatedAt,
   }));
+
+  const quarterLocks = buildDefaultQuarterLocks(assessments);
 
   const milestones: StoredMilestone[] = SEED_MILESTONES.map((m, idx) => ({
     id: idx + 1,
@@ -485,6 +602,7 @@ function createInitialDatabase(): MozaigDatabase {
     users,
     quarters: SEED_QUARTERS.map((q) => ({ ...q })),
     assessments,
+    quarterLocks,
     milestones,
     reminders,
     wbbmRequirements: SEED_WBBM_REQUIREMENTS.map((w) => ({ ...w, updatedAt: now })),
@@ -511,26 +629,104 @@ function safeGetStorage(): Storage | null {
   return null;
 }
 
-function isValidDatabaseShape(candidate: unknown): candidate is MozaigDatabase {
-  if (!candidate || typeof candidate !== 'object') return false;
+function migrateIfNeeded(candidate: unknown): MozaigDatabase | null {
+  if (!candidate || typeof candidate !== 'object') return null;
   const obj = candidate as Partial<MozaigDatabase>;
-  return (
-    obj.version === SCHEMA_VERSION &&
-    Array.isArray(obj.areas) &&
-    obj.areas.length === 6 &&
-    Array.isArray(obj.areaPins) &&
-    obj.areaPins.length === 7 &&
-    Array.isArray(obj.quarters) &&
-    obj.quarters.length === 4 &&
-    Array.isArray(obj.assessments) &&
-    Array.isArray(obj.milestones) &&
-    Array.isArray(obj.reminders) &&
-    Array.isArray(obj.wbbmRequirements) &&
-    Array.isArray(obj.announcements) &&
-    Array.isArray(obj.users) &&
-    Boolean(obj.settings) &&
-    Boolean(obj.nextIds)
-  );
+  if (
+    (obj.version !== 1 && obj.version !== SCHEMA_VERSION) ||
+    !Array.isArray(obj.areas) ||
+    obj.areas.length !== 6 ||
+    !Array.isArray(obj.areaPins) ||
+    obj.areaPins.length < 7 ||
+    !Array.isArray(obj.quarters) ||
+    obj.quarters.length !== 4 ||
+    !Array.isArray(obj.assessments) ||
+    !Array.isArray(obj.milestones) ||
+    !Array.isArray(obj.reminders) ||
+    !Array.isArray(obj.wbbmRequirements) ||
+    !Array.isArray(obj.announcements) ||
+    !Array.isArray(obj.users) ||
+    !obj.settings ||
+    !obj.nextIds
+  ) {
+    return null;
+  }
+
+  let mutated = false;
+  const now = new Date().toISOString();
+
+  if (!obj.areaPins.some((p) => p.code === 'SEKRETARIS')) {
+    const sekHashed = hashPin('8888');
+    obj.areaPins.push({
+      code: 'SEKRETARIS',
+      roman: 'SK',
+      label: 'Sekretaris Tim ZI',
+      pinHash: sekHashed.hash,
+      pinSalt: sekHashed.salt,
+      isDefaultPin: true,
+      updatedAt: now,
+      updatedBy: 'Sistem Awal',
+    });
+    mutated = true;
+  }
+
+  if (!obj.users.some((u) => u.areaCode === 'SEKRETARIS')) {
+    obj.users.push({
+      id: obj.nextIds.user++,
+      fullName: 'Dra. Ni Wayan Suryani, M.Pd.',
+      role: 'sekretaris',
+      areaCode: 'SEKRETARIS',
+      email: null,
+      nip: null,
+      authProvider: 'pin',
+      isActive: true,
+      lastLoginAt: '2026-12-04T07:50:00.000Z',
+      createdAt: now,
+    });
+    mutated = true;
+  }
+
+  if (!Array.isArray(obj.quarterLocks) || obj.quarterLocks.length === 0) {
+    obj.quarterLocks = buildDefaultQuarterLocks(obj.assessments);
+    mutated = true;
+  } else {
+    // Ensure all 24 (6 area x 4 quarter) lock entries exist
+    const existingKeys = new Set(obj.quarterLocks.map((l) => `${l.areaCode}:${l.quarterCode}`));
+    for (const q of VALID_QUARTER_CODES) {
+      for (const a of VALID_AREA_CODES) {
+        if (!existingKeys.has(`${a}:${q}`)) {
+          obj.quarterLocks.push({
+            areaCode: a,
+            quarterCode: q,
+            status: 'draft',
+            submitCount: 0,
+            submittedBy: null,
+            submittedAt: null,
+            unlockReason: '',
+            unlockRequestedBy: null,
+            unlockRequestedAt: null,
+            reviewedBy: null,
+            reviewedByRole: null,
+            reviewedAt: null,
+            reviewNote: '',
+            history: [],
+          });
+          mutated = true;
+        }
+      }
+    }
+  }
+
+  if (obj.version !== SCHEMA_VERSION) {
+    obj.version = SCHEMA_VERSION;
+    mutated = true;
+  }
+
+  const migrated = obj as MozaigDatabase;
+  if (mutated) {
+    saveDb(migrated);
+  }
+  return migrated;
 }
 
 function loadDb(): MozaigDatabase {
@@ -543,10 +739,11 @@ function loadDb(): MozaigDatabase {
           return cachedDb;
         }
         const parsed: unknown = JSON.parse(raw);
-        if (isValidDatabaseShape(parsed)) {
-          cachedRaw = raw;
-          cachedDb = parsed;
-          return parsed;
+        const migrated = migrateIfNeeded(parsed);
+        if (migrated) {
+          cachedRaw = storage.getItem(STORAGE_KEY) ?? raw;
+          cachedDb = migrated;
+          return migrated;
         }
       }
     } catch {
@@ -572,16 +769,6 @@ function saveDb(db: MozaigDatabase): void {
   } catch {
     // Keep changes in memory if browser storage quota is exceeded
   }
-}
-
-// Indicator lookup map (canonical 36 WBBM indicators)
-const INDICATOR_BY_ID = new Map(SEED_INDICATORS.map((ind) => [ind.id, ind]));
-const INDICATOR_COUNT_BY_AREA = new Map<AreaCode, number>();
-for (const ind of SEED_INDICATORS) {
-  INDICATOR_COUNT_BY_AREA.set(
-    ind.areaCode,
-    (INDICATOR_COUNT_BY_AREA.get(ind.areaCode) ?? 0) + 1
-  );
 }
 
 // In-memory sessions (never persisted to localStorage)
@@ -626,6 +813,14 @@ function getAreaLabel(db: MozaigDatabase, code: LoginTargetCode): {
       headerIdentity: 'Anda masuk sebagai Ketua Tim ZI / Admin',
     };
   }
+  if (code === 'SEKRETARIS') {
+    return {
+      roman: 'SK',
+      name: 'Sekretaris Tim ZI',
+      fullLabel: 'Sekretaris Tim ZI',
+      headerIdentity: 'Anda masuk sebagai Sekretaris Tim ZI',
+    };
+  }
   const area = db.areas.find((a) => a.code === code);
   if (!area) {
     throw new StoreError('Area tidak ditemukan.', 404);
@@ -668,9 +863,89 @@ export function requireSessionUser(token: string | null): SessionUser {
   };
 }
 
-function requireAdminUser(user: SessionUser): void {
+function requireKetuaAdmin(user: SessionUser): void {
   if (user.role !== 'ketua_tim') {
     throw new StoreError('Akses khusus Ketua Tim ZI / Admin.', 403);
+  }
+}
+
+function requireApprover(user: SessionUser): void {
+  if (!isApproverRole(user.role)) {
+    throw new StoreError('Akses khusus Ketua Tim ZI atau Sekretaris Tim ZI.', 403);
+  }
+}
+
+function getOrCreateLock(
+  db: MozaigDatabase,
+  areaCode: AreaCode,
+  quarterCode: QuarterCode
+): StoredQuarterLock {
+  let lock = db.quarterLocks.find(
+    (l) => l.areaCode === areaCode && l.quarterCode === quarterCode
+  );
+  if (!lock) {
+    lock = {
+      areaCode,
+      quarterCode,
+      status: 'draft',
+      submitCount: 0,
+      submittedBy: null,
+      submittedAt: null,
+      unlockReason: '',
+      unlockRequestedBy: null,
+      unlockRequestedAt: null,
+      reviewedBy: null,
+      reviewedByRole: null,
+      reviewedAt: null,
+      reviewNote: '',
+      history: [],
+    };
+    db.quarterLocks.push(lock);
+  }
+  return lock;
+}
+
+function mapQuarterLock(db: MozaigDatabase, lock: StoredQuarterLock): QuarterLockRecord {
+  const area = db.areas.find((a) => a.code === lock.areaCode);
+  return {
+    areaCode: lock.areaCode,
+    areaRoman: area?.roman ?? lock.areaCode.replace('AREA_', ''),
+    areaName: area?.name ?? lock.areaCode,
+    quarterCode: lock.quarterCode,
+    status: lock.status,
+    submitCount: lock.submitCount,
+    submittedBy: lock.submittedBy,
+    submittedAt: lock.submittedAt,
+    unlockReason: lock.unlockReason,
+    unlockRequestedBy: lock.unlockRequestedBy,
+    unlockRequestedAt: lock.unlockRequestedAt,
+    reviewedBy: lock.reviewedBy,
+    reviewedByRole: lock.reviewedByRole,
+    reviewedAt: lock.reviewedAt,
+    reviewNote: lock.reviewNote,
+    history: lock.history.map((h) => ({ ...h })),
+  };
+}
+
+function assertNotLockedForCaller(
+  db: MozaigDatabase,
+  areaCode: AreaCode,
+  quarterCode: QuarterCode,
+  caller: SessionUser
+): void {
+  if (isApproverRole(caller.role)) return;
+  const lock = getOrCreateLock(db, areaCode, quarterCode);
+  if (lock.status === 'submitted') {
+    throw new StoreError(
+      `Survei ${quarterCode.replace('TW', 'TW ')} sudah disubmit final dan terkunci. Ajukan izin edit ke Sekretaris / Ketua Tim ZI terlebih dahulu.`,
+      403
+    );
+  }
+  if (lock.status === 'unlock_requested') {
+    throw new StoreError(
+      `Pengajuan izin edit ${quarterCode.replace('TW', 'TW ')} sedang menunggu persetujuan Sekretaris / Ketua Tim ZI.`,
+      403
+    );
   }
 }
 
@@ -845,7 +1120,7 @@ function computeQuarterMetrics(
       scoreReform,
       scoreTotalArea,
       maxTotalArea,
-      canViewDetail: caller.role === 'ketua_tim' || caller.areaCode === area.code,
+      canViewDetail: isApproverRole(caller.role) || caller.areaCode === area.code,
       lastUpdatedAt,
     };
   });
@@ -862,8 +1137,8 @@ function computeQuarterMetrics(
       nilaiHasil = round2(((avgBersih * 0.5 + avgLayanan * 0.5) / 100) * weightHasilTotal);
     }
   } else {
-    const outcomeAreas = areaMetrics.filter((a) =>
-      a.code === 'AREA_4' || a.code === 'AREA_5' || a.code === 'AREA_6'
+    const outcomeAreas = areaMetrics.filter(
+      (a) => a.code === 'AREA_4' || a.code === 'AREA_5' || a.code === 'AREA_6'
     );
     const maxOutcome = outcomeAreas.reduce((s, a) => s + a.maxTotalArea, 0);
     const actualOutcome = outcomeAreas.reduce((s, a) => s + a.scoreTotalArea, 0);
@@ -937,11 +1212,12 @@ function buildQuartersWithProgress(db: MozaigDatabase, caller: SessionUser): Qua
 }
 
 function buildSettingsPayload(db: MozaigDatabase): SettingsPayload {
-  const orderedPins = [...db.areaPins].sort((a, b) => {
-    const orderA = a.code === 'ADMIN' ? 99 : Number(a.code.slice(5));
-    const orderB = b.code === 'ADMIN' ? 99 : Number(b.code.slice(5));
-    return orderA - orderB;
-  });
+  const pinOrder = (code: LoginTargetCode) => {
+    if (code === 'SEKRETARIS') return 98;
+    if (code === 'ADMIN') return 99;
+    return Number(code.slice(5));
+  };
+  const orderedPins = [...db.areaPins].sort((a, b) => pinOrder(a.code) - pinOrder(b.code));
 
   const pins: PinAccountSummary[] = orderedPins.map((p) => ({
     code: p.code,
@@ -997,7 +1273,7 @@ function mapAnnouncement(
   caller: SessionUser | null
 ): AnnouncementRecord {
   const canEdit = caller
-    ? caller.role === 'ketua_tim' || row.scopeCode === caller.areaCode
+    ? isApproverRole(caller.role) || row.scopeCode === caller.areaCode
     : false;
   return {
     id: row.id,
@@ -1118,6 +1394,7 @@ function buildAreaAssessments(
   area: AreaDefinition;
   summary: AreaSummaryMetric;
   quarterCode: QuarterCode;
+  lock: QuarterLockRecord;
   overallTotals: DashboardPayload['totals'];
   indicators: IndicatorWithAssessment[];
 } {
@@ -1166,11 +1443,13 @@ function buildAreaAssessments(
 
   const computed = computeQuarterMetrics(db, [quarterCode], caller);
   const summary = computed.areas.find((a) => a.code === areaCode)!;
+  const lock = mapQuarterLock(db, getOrCreateLock(db, areaCode, quarterCode));
 
   return {
     area,
     summary,
     quarterCode,
+    lock,
     overallTotals: computed.totals,
     indicators,
   };
@@ -1194,11 +1473,20 @@ export const localStore = {
       isAdmin: false,
     }));
     options.push({
+      code: 'SEKRETARIS',
+      roman: 'SK',
+      title: 'Sekretaris Tim ZI',
+      fullLabel: 'Sekretaris Tim ZI',
+      subtitle: 'Approval buka kunci TW, validasi, laporan & arsip',
+      indicatorCount: 36,
+      isAdmin: true,
+    });
+    options.push({
       code: 'ADMIN',
       roman: 'ZI',
       title: 'Ketua Tim ZI',
       fullLabel: 'Ketua Tim ZI / Admin',
-      subtitle: 'Validasi semua area, dashboard & pengaturan',
+      subtitle: 'Validasi semua area, approval edit TW & pengaturan PIN/bobot',
       indicatorCount: 36,
       isAdmin: true,
     });
@@ -1243,7 +1531,12 @@ export const localStore = {
 
     loginAttempts.delete(body.areaCode);
 
-    const role: UserRole = body.areaCode === 'ADMIN' ? 'ketua_tim' : 'koordinator';
+    const role: UserRole =
+      body.areaCode === 'ADMIN'
+        ? 'ketua_tim'
+        : body.areaCode === 'SEKRETARIS'
+          ? 'sekretaris'
+          : 'koordinator';
     const now = new Date().toISOString();
 
     let userRow = db.users.find(
@@ -1392,7 +1685,7 @@ export const localStore = {
     body: { status: WbbmReqStatus; currentValue: string; note: string }
   ): { requirement: WbbmRequirement } {
     const caller = requireSessionUser(token);
-    requireAdminUser(caller);
+    requireApprover(caller);
     if (!/^req-[a-z0-9-]+$/.test(id)) {
       throw new StoreError('ID prasyarat tidak valid.', 400);
     }
@@ -1462,6 +1755,8 @@ export const localStore = {
     }
 
     const db = loadDb();
+    assertNotLockedForCaller(db, ownerArea, body.quarterCode, caller);
+
     const saved = upsertAssessmentInDb(db, body, caller);
     saveDb(db);
     const refreshed = buildAreaAssessments(db, ownerArea, body.quarterCode, caller);
@@ -1488,6 +1783,7 @@ export const localStore = {
     if (!Array.isArray(items) || items.length < 1 || items.length > 36) {
       throw new StoreError('Format penyimpanan massal tidak valid.', 400);
     }
+    const db = loadDb();
     for (const item of items) {
       const ownerArea = validateAssessmentInput(item);
       if (caller.role === 'koordinator' && caller.areaCode !== ownerArea) {
@@ -1496,14 +1792,386 @@ export const localStore = {
           403
         );
       }
+      assertNotLockedForCaller(db, ownerArea, item.quarterCode, caller);
     }
 
-    const db = loadDb();
     for (const item of items) {
       upsertAssessmentInDb(db, item, caller);
     }
     saveDb(db);
     return { ok: true, count: items.length };
+  },
+
+  // --- 1x Submit per Triwulan Lock & Approval Workflow ---
+  getQuarterLocks(token: string | null, quarterCode?: QuarterCode): { locks: QuarterLockRecord[] } {
+    const caller = requireSessionUser(token);
+    if (quarterCode && !VALID_QUARTER_CODES.includes(quarterCode)) {
+      throw new StoreError('Triwulan tidak valid.', 400);
+    }
+    const db = loadDb();
+    const list = db.quarterLocks
+      .filter((l) => (!quarterCode ? true : l.quarterCode === quarterCode))
+      .filter((l) => (caller.role === 'koordinator' ? l.areaCode === caller.areaCode : true))
+      .sort((a, b) => {
+        const prio = (s: QuarterLockStatus) =>
+          s === 'unlock_requested' ? 0 : s === 'unlocked' ? 1 : s === 'draft' ? 2 : 3;
+        const pDiff = prio(a.status) - prio(b.status);
+        if (pDiff !== 0) return pDiff;
+        const qDiff = b.quarterCode.localeCompare(a.quarterCode);
+        if (qDiff !== 0) return qDiff;
+        return a.areaCode.localeCompare(b.areaCode);
+      })
+      .map((l) => mapQuarterLock(db, l));
+    return { locks: list };
+  },
+
+  submitAreaQuarter(
+    token: string | null,
+    areaCode: AreaCode,
+    quarterCode: QuarterCode
+  ): { lock: QuarterLockRecord } {
+    const caller = requireSessionUser(token);
+    if (!VALID_AREA_CODES.includes(areaCode) || !VALID_QUARTER_CODES.includes(quarterCode)) {
+      throw new StoreError('Area atau triwulan tidak valid.', 400);
+    }
+    if (caller.role === 'koordinator' && caller.areaCode !== areaCode) {
+      throw new StoreError('Anda hanya dapat mensubmit area Anda sendiri.', 403);
+    }
+
+    const db = loadDb();
+    const totalInd = INDICATOR_COUNT_BY_AREA.get(areaCode) ?? 0;
+    const filledInd = db.assessments.filter(
+      (a) =>
+        a.quarterCode === quarterCode &&
+        INDICATOR_BY_ID.get(a.indicatorId)?.areaCode === areaCode
+    ).length;
+
+    const areaMeta = db.areas.find((a) => a.code === areaCode);
+    const areaRoman = areaMeta?.roman ?? areaCode;
+
+    if (filledInd < totalInd) {
+      throw new StoreError(
+        `Lengkapi seluruh indikator Area ${areaRoman} terlebih dahulu (${filledInd}/${totalInd} terisi) sebelum Submit Final ${quarterCode.replace('TW', 'TW ')}.`,
+        400
+      );
+    }
+
+    const lock = getOrCreateLock(db, areaCode, quarterCode);
+    if (lock.status === 'submitted' || lock.status === 'unlock_requested') {
+      throw new StoreError(
+        `Survei ${quarterCode.replace('TW', 'TW ')} Area ${areaRoman} sudah terkunci.`,
+        400
+      );
+    }
+
+    const now = new Date().toISOString();
+    const isResubmit = lock.submitCount > 0;
+    lock.status = 'submitted';
+    lock.submitCount += 1;
+    lock.submittedBy = caller.fullName;
+    lock.submittedAt = now;
+    lock.unlockReason = '';
+    lock.unlockRequestedBy = null;
+    lock.unlockRequestedAt = null;
+    lock.history.unshift({
+      action: 'submit',
+      byName: caller.fullName,
+      byRoleLabel: roleDisplayLabel(caller.role, caller.areaRoman),
+      note: isResubmit
+        ? `Submit ulang final ke-${lock.submitCount} setelah revisi (${filledInd}/${totalInd} indikator).`
+        : `Submit final 1x ${quarterCode.replace('TW', 'TW ')} (${filledInd}/${totalInd} indikator) — terkunci.`,
+      at: now,
+    });
+    if (lock.history.length > 25) lock.history.length = 25;
+
+    saveDb(db);
+    return { lock: mapQuarterLock(db, lock) };
+  },
+
+  requestQuarterUnlock(
+    token: string | null,
+    areaCode: AreaCode,
+    quarterCode: QuarterCode,
+    reason: string
+  ): { lock: QuarterLockRecord } {
+    const caller = requireSessionUser(token);
+    if (!VALID_AREA_CODES.includes(areaCode) || !VALID_QUARTER_CODES.includes(quarterCode)) {
+      throw new StoreError('Area atau triwulan tidak valid.', 400);
+    }
+    if (caller.role === 'koordinator' && caller.areaCode !== areaCode) {
+      throw new StoreError('Anda hanya dapat mengajukan izin edit untuk area Anda sendiri.', 403);
+    }
+    const cleanReason = reason.replace(/\s+/g, ' ').trim();
+    if (cleanReason.length < 8) {
+      throw new StoreError('Tuliskan alasan pengajuan edit minimal 8 karakter.', 400);
+    }
+    if (cleanReason.length > 400) {
+      throw new StoreError('Alasan pengajuan edit maksimal 400 karakter.', 400);
+    }
+
+    const db = loadDb();
+    const lock = getOrCreateLock(db, areaCode, quarterCode);
+    if (lock.status !== 'submitted') {
+      throw new StoreError('Pengajuan izin edit hanya berlaku untuk triwulan yang sudah terkunci.', 400);
+    }
+
+    const now = new Date().toISOString();
+    lock.status = 'unlock_requested';
+    lock.unlockReason = cleanReason;
+    lock.unlockRequestedBy = caller.fullName;
+    lock.unlockRequestedAt = now;
+    lock.reviewNote = '';
+    lock.history.unshift({
+      action: 'request_unlock',
+      byName: caller.fullName,
+      byRoleLabel: roleDisplayLabel(caller.role, caller.areaRoman),
+      note: cleanReason,
+      at: now,
+    });
+    if (lock.history.length > 25) lock.history.length = 25;
+
+    saveDb(db);
+    return { lock: mapQuarterLock(db, lock) };
+  },
+
+  reviewQuarterUnlock(
+    token: string | null,
+    areaCode: AreaCode,
+    quarterCode: QuarterCode,
+    decision: 'approve' | 'reject',
+    reviewNote: string
+  ): { lock: QuarterLockRecord } {
+    const caller = requireSessionUser(token);
+    requireApprover(caller);
+    if (!VALID_AREA_CODES.includes(areaCode) || !VALID_QUARTER_CODES.includes(quarterCode)) {
+      throw new StoreError('Area atau triwulan tidak valid.', 400);
+    }
+    const cleanNote = reviewNote.replace(/\s+/g, ' ').trim();
+    if (cleanNote.length > 400) {
+      throw new StoreError('Catatan persetujuan maksimal 400 karakter.', 400);
+    }
+    if (decision === 'reject' && cleanNote.length < 4) {
+      throw new StoreError('Mohon sertakan alasan penolakan minimal 4 karakter.', 400);
+    }
+
+    const db = loadDb();
+    const lock = getOrCreateLock(db, areaCode, quarterCode);
+    const now = new Date().toISOString();
+    const approverLabel = roleDisplayLabel(caller.role);
+
+    if (decision === 'approve') {
+      lock.status = 'unlocked';
+      lock.reviewedBy = caller.fullName;
+      lock.reviewedByRole = approverLabel;
+      lock.reviewedAt = now;
+      lock.reviewNote = cleanNote || 'Izin edit disetujui. Harap submit ulang setelah revisi.';
+      lock.history.unshift({
+        action: 'approve_unlock',
+        byName: caller.fullName,
+        byRoleLabel: approverLabel,
+        note: lock.reviewNote,
+        at: now,
+      });
+    } else {
+      lock.status = 'submitted';
+      lock.reviewedBy = caller.fullName;
+      lock.reviewedByRole = approverLabel;
+      lock.reviewedAt = now;
+      lock.reviewNote = cleanNote;
+      lock.unlockReason = '';
+      lock.unlockRequestedBy = null;
+      lock.unlockRequestedAt = null;
+      lock.history.unshift({
+        action: 'reject_unlock',
+        byName: caller.fullName,
+        byRoleLabel: approverLabel,
+        note: cleanNote,
+        at: now,
+      });
+    }
+    if (lock.history.length > 25) lock.history.length = 25;
+
+    saveDb(db);
+    return { lock: mapQuarterLock(db, lock) };
+  },
+
+  relockAreaQuarter(
+    token: string | null,
+    areaCode: AreaCode,
+    quarterCode: QuarterCode,
+    note?: string
+  ): { lock: QuarterLockRecord } {
+    const caller = requireSessionUser(token);
+    requireApprover(caller);
+    if (!VALID_AREA_CODES.includes(areaCode) || !VALID_QUARTER_CODES.includes(quarterCode)) {
+      throw new StoreError('Area atau triwulan tidak valid.', 400);
+    }
+    const db = loadDb();
+    const lock = getOrCreateLock(db, areaCode, quarterCode);
+    const now = new Date().toISOString();
+    const approverLabel = roleDisplayLabel(caller.role);
+    lock.status = 'submitted';
+    if (lock.submitCount === 0) lock.submitCount = 1;
+    lock.submittedBy = lock.submittedBy ?? caller.fullName;
+    lock.submittedAt = lock.submittedAt ?? now;
+    lock.unlockReason = '';
+    lock.unlockRequestedBy = null;
+    lock.unlockRequestedAt = null;
+    lock.reviewedBy = caller.fullName;
+    lock.reviewedByRole = approverLabel;
+    lock.reviewedAt = now;
+    lock.reviewNote = (note ?? '').trim() || 'Dikunci kembali oleh pimpinan Tim ZI.';
+    lock.history.unshift({
+      action: 'relock',
+      byName: caller.fullName,
+      byRoleLabel: approverLabel,
+      note: lock.reviewNote,
+      at: now,
+    });
+    if (lock.history.length > 25) lock.history.length = 25;
+    saveDb(db);
+    return { lock: mapQuarterLock(db, lock) };
+  },
+
+  // --- Backup & Restore JSON ---
+  exportBackupJson(token: string | null): { filename: string; json: string; exportedAt: string } {
+    const caller = requireSessionUser(token);
+    requireApprover(caller);
+    const db = loadDb();
+    const exportedAt = new Date().toISOString();
+    const dateSlug = exportedAt.slice(0, 10);
+    // Security: omit hashed PIN credentials from portable backup archive
+    const safeSnapshot = {
+      app: 'MOZAIG_BDK_DENPASAR',
+      schemaVersion: SCHEMA_VERSION,
+      exportedAt,
+      exportedBy: `${caller.fullName} (${roleDisplayLabel(caller.role)})`,
+      data: {
+        areas: db.areas,
+        quarters: db.quarters,
+        assessments: db.assessments,
+        quarterLocks: db.quarterLocks,
+        milestones: db.milestones,
+        reminders: db.reminders,
+        wbbmRequirements: db.wbbmRequirements,
+        announcements: db.announcements,
+        settings: db.settings,
+      },
+    };
+    return {
+      filename: `MOZAIG_Backup_Arsip_${dateSlug}.json`,
+      json: JSON.stringify(safeSnapshot, null, 2),
+      exportedAt,
+    };
+  },
+
+  importBackupJson(
+    token: string | null,
+    rawJson: string
+  ): { ok: boolean; assessmentCount: number; announcementCount: number } {
+    const caller = requireSessionUser(token);
+    requireApprover(caller);
+    if (!rawJson || rawJson.length > 5_000_000) {
+      throw new StoreError('Ukuran file backup tidak valid (maksimal 5 MB).', 400);
+    }
+
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(rawJson);
+    } catch {
+      throw new StoreError('File backup bukan JSON yang valid.', 400);
+    }
+
+    if (!parsed || typeof parsed !== 'object') {
+      throw new StoreError('Format file backup tidak dikenali.', 400);
+    }
+    const envelope = parsed as {
+      app?: string;
+      data?: Partial<MozaigDatabase>;
+    };
+    if (envelope.app !== 'MOZAIG_BDK_DENPASAR' || !envelope.data) {
+      throw new StoreError('File ini bukan backup resmi SISTEM MOZAIG BDK Denpasar.', 400);
+    }
+
+    const d = envelope.data;
+    if (
+      !Array.isArray(d.areas) ||
+      d.areas.length !== 6 ||
+      !Array.isArray(d.quarters) ||
+      d.quarters.length !== 4 ||
+      !Array.isArray(d.assessments) ||
+      !Array.isArray(d.milestones) ||
+      !Array.isArray(d.reminders) ||
+      !Array.isArray(d.wbbmRequirements) ||
+      !Array.isArray(d.announcements) ||
+      !d.settings
+    ) {
+      throw new StoreError('Isi data backup tidak lengkap atau rusak.', 400);
+    }
+
+    // Validate critical assessment fields
+    for (const a of d.assessments) {
+      if (
+        !a ||
+        typeof a.indicatorId !== 'string' ||
+        !INDICATOR_BY_ID.has(a.indicatorId) ||
+        !VALID_QUARTER_CODES.includes(a.quarterCode) ||
+        !VALID_INDICATOR_STATUSES.includes(a.status) ||
+        !Number.isFinite(a.score) ||
+        !Number.isFinite(a.reformScore)
+      ) {
+        throw new StoreError('Ditemukan data penilaian yang tidak valid di dalam file backup.', 400);
+      }
+    }
+
+    const currentDb = loadDb();
+    const restoredLocks: StoredQuarterLock[] =
+      Array.isArray(d.quarterLocks) && d.quarterLocks.length > 0
+        ? d.quarterLocks.filter(
+            (l) =>
+              l &&
+              VALID_AREA_CODES.includes(l.areaCode) &&
+              VALID_QUARTER_CODES.includes(l.quarterCode) &&
+              VALID_LOCK_STATUSES.includes(l.status)
+          )
+        : buildDefaultQuarterLocks(d.assessments);
+
+    const maxId = (items: Array<{ id?: number }>) =>
+      items.reduce((m, it) => (typeof it.id === 'number' && it.id > m ? it.id : m), 0) + 1;
+
+    // Preserve active device areaPins & users directory safely
+    const nextDb: MozaigDatabase = {
+      ...currentDb,
+      version: SCHEMA_VERSION,
+      areas: d.areas,
+      quarters: d.quarters,
+      assessments: d.assessments,
+      quarterLocks: restoredLocks,
+      milestones: d.milestones,
+      reminders: d.reminders,
+      wbbmRequirements: d.wbbmRequirements,
+      announcements: d.announcements,
+      settings: {
+        weightHasil: Number(d.settings.weightHasil) || DEFAULT_WEIGHT_HASIL,
+        hasilMode: d.settings.hasilMode === 'manual' ? 'manual' : 'auto',
+        year: Number(d.settings.year) || 2026,
+      },
+      nextIds: {
+        user: currentDb.nextIds.user,
+        assessment: maxId(d.assessments),
+        milestone: maxId(d.milestones),
+        reminder: maxId(d.reminders),
+        announcement: maxId(d.announcements),
+      },
+    };
+
+    const normalized = migrateIfNeeded(nextDb) ?? nextDb;
+    saveDb(normalized);
+    return {
+      ok: true,
+      assessmentCount: normalized.assessments.length,
+      announcementCount: normalized.announcements.length,
+    };
   },
 
   validateAssessment(
@@ -1512,7 +2180,7 @@ export const localStore = {
     body: { validationStatus: ValidationStatus; validatorNote: string }
   ): { ok: boolean } {
     const caller = requireSessionUser(token);
-    requireAdminUser(caller);
+    requireApprover(caller);
     if (!Number.isInteger(assessmentId) || assessmentId <= 0) {
       throw new StoreError('ID penilaian tidak valid.', 400);
     }
@@ -1530,7 +2198,7 @@ export const localStore = {
     }
     target.validationStatus = body.validationStatus;
     target.validatorNote = (body.validatorNote ?? '').trim();
-    target.validatedBy = caller.fullName;
+    target.validatedBy = `${caller.fullName} (${roleDisplayLabel(caller.role)})`;
     target.validatedAt = new Date().toISOString();
     saveDb(db);
     return { ok: true };
@@ -1561,7 +2229,7 @@ export const localStore = {
     body: { status?: QuarterStatus; deadlineDate?: string }
   ): { quarters: QuarterRecord[] } {
     const caller = requireSessionUser(token);
-    requireAdminUser(caller);
+    requireApprover(caller);
     if (!VALID_QUARTER_CODES.includes(code)) {
       throw new StoreError('Kode triwulan tidak valid.', 400);
     }
@@ -1594,7 +2262,7 @@ export const localStore = {
     }
   ): { milestone: MilestoneRecord } {
     const caller = requireSessionUser(token);
-    requireAdminUser(caller);
+    requireApprover(caller);
     if (!Number.isInteger(id) || id <= 0) {
       throw new StoreError('ID tahapan tidak valid.', 400);
     }
@@ -1672,7 +2340,7 @@ export const localStore = {
 
   deleteReminder(token: string | null, id: number): { ok: boolean } {
     const caller = requireSessionUser(token);
-    requireAdminUser(caller);
+    requireApprover(caller);
     if (!Number.isInteger(id) || id <= 0) {
       throw new StoreError('ID pengingat tidak valid.', 400);
     }
@@ -1747,11 +2415,9 @@ export const localStore = {
       throw new StoreError('Label maksimal 24 karakter.', 400);
     }
 
-    // Strict RBAC: coordinators are locked strictly to their own Area scope
-    const effectiveScope: AnnouncementScope =
-      caller.role === 'ketua_tim'
-        ? body.scopeCode ?? 'GLOBAL'
-        : (caller.areaCode as AreaCode);
+    const effectiveScope: AnnouncementScope = isApproverRole(caller.role)
+      ? body.scopeCode ?? 'GLOBAL'
+      : (caller.areaCode as AreaCode);
 
     const db = loadDb();
     const created: StoredAnnouncement = {
@@ -1793,12 +2459,12 @@ export const localStore = {
     if (!existing) {
       throw new StoreError('Pengumuman tidak ditemukan.', 404);
     }
-    if (caller.role !== 'ketua_tim' && existing.scopeCode !== caller.areaCode) {
+    if (!isApproverRole(caller.role) && existing.scopeCode !== caller.areaCode) {
       throw new StoreError('Anda hanya dapat mengubah pengumuman milik area Anda sendiri.', 403);
     }
 
     const nextScope: AnnouncementScope =
-      caller.role === 'ketua_tim' && body.scopeCode ? body.scopeCode : existing.scopeCode;
+      isApproverRole(caller.role) && body.scopeCode ? body.scopeCode : existing.scopeCode;
 
     if (body.text !== undefined) {
       const cleanText = body.text.replace(/\s+/g, ' ').trim();
@@ -1839,7 +2505,7 @@ export const localStore = {
     if (idx === -1) {
       throw new StoreError('Pengumuman tidak ditemukan.', 404);
     }
-    if (caller.role !== 'ketua_tim' && db.announcements[idx].scopeCode !== caller.areaCode) {
+    if (!isApproverRole(caller.role) && db.announcements[idx].scopeCode !== caller.areaCode) {
       throw new StoreError('Anda hanya dapat menghapus pengumuman milik area Anda sendiri.', 403);
     }
     db.announcements.splice(idx, 1);
@@ -1857,6 +2523,11 @@ export const localStore = {
       const strongest = ranked.length > 0 && ranked[0].filledCount > 0 ? ranked[0] : null;
       const weakest = ranked.length > 0 ? ranked[ranked.length - 1] : null;
       const isComplete = metric.totals.filledIndicators === metric.totals.totalIndicators;
+      const qLocks = db.quarterLocks.filter((l) => l.quarterCode === q.code);
+      const lockedAreasCount = qLocks.filter(
+        (l) => l.status === 'submitted' || l.status === 'unlock_requested'
+      ).length;
+      const pendingUnlockCount = qLocks.filter((l) => l.status === 'unlock_requested').length;
 
       return {
         quarterCode: q.code,
@@ -1892,6 +2563,8 @@ export const localStore = {
           : null,
         isComplete,
         statusLabel: isComplete ? 'Lengkap' : 'Belum Lengkap',
+        lockedAreasCount,
+        pendingUnlockCount,
       };
     });
     return { reports };
@@ -1944,18 +2617,24 @@ export const localStore = {
       };
     });
 
+    const locks = VALID_AREA_CODES.map((code) =>
+      mapQuarterLock(db, getOrCreateLock(db, code, quarterCode))
+    );
+
     return {
       quarter,
       totals: metric.totals,
       areas: metric.areas,
       restrictedToArea,
       notes,
+      locks,
+      wbbmRequirements: db.wbbmRequirements.map((w) => ({ ...w })),
     };
   },
 
   getSettings(token: string | null): SettingsPayload {
     const caller = requireSessionUser(token);
-    requireAdminUser(caller);
+    requireKetuaAdmin(caller);
     return buildSettingsPayload(loadDb());
   },
 
@@ -1980,7 +2659,7 @@ export const localStore = {
     body: { code: LoginTargetCode; newPin: string }
   ): { ok: boolean; pins: PinAccountSummary[] } {
     const caller = requireSessionUser(token);
-    requireAdminUser(caller);
+    requireKetuaAdmin(caller);
     if (!VALID_LOGIN_TARGETS.includes(body.code)) {
       throw new StoreError('Akun area tidak ditemukan.', 404);
     }
@@ -2018,7 +2697,7 @@ export const localStore = {
     }
   ): { ok: boolean; settings: SettingsPayload } {
     const caller = requireSessionUser(token);
-    requireAdminUser(caller);
+    requireKetuaAdmin(caller);
     if (
       !Array.isArray(body.areas) ||
       body.areas.length !== 6 ||
@@ -2091,7 +2770,7 @@ export const localStore = {
 
   resetWeights(token: string | null): { ok: boolean; settings: SettingsPayload } {
     const caller = requireSessionUser(token);
-    requireAdminUser(caller);
+    requireKetuaAdmin(caller);
     const db = loadDb();
     for (const seedArea of SEED_AREAS) {
       const target = db.areas.find((a) => a.code === seedArea.code);

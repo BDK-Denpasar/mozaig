@@ -13,6 +13,7 @@ import type {
   PinAccountSummary,
   QuarterCode,
   QuarterFilter,
+  QuarterLockRecord,
   QuarterlyReportDetail,
   QuarterlyReportRow,
   QuarterRecord,
@@ -81,6 +82,7 @@ export const mozaigApi = {
       area: AreaDefinition;
       summary: AreaSummaryMetric;
       quarterCode: QuarterCode;
+      lock: QuarterLockRecord;
       overallTotals: DashboardPayload['totals'];
       indicators: IndicatorWithAssessment[];
     }>(() => localStore.getAreaAssessments(memoryToken, areaCode, quarter)),
@@ -110,7 +112,50 @@ export const mozaigApi = {
       evidenceNote: string;
       followUpNote: string;
     }>
-  ) => runLocal<{ ok: boolean; count: number }>(() => localStore.saveAssessmentsBatch(memoryToken, items)),
+  ) =>
+    runLocal<{ ok: boolean; count: number }>(() =>
+      localStore.saveAssessmentsBatch(memoryToken, items)
+    ),
+
+  getQuarterLocks: (quarterCode?: QuarterCode) =>
+    runLocal<{ locks: QuarterLockRecord[] }>(() =>
+      localStore.getQuarterLocks(memoryToken, quarterCode)
+    ),
+
+  submitAreaQuarter: (areaCode: AreaCode, quarterCode: QuarterCode) =>
+    runLocal<{ lock: QuarterLockRecord }>(() =>
+      localStore.submitAreaQuarter(memoryToken, areaCode, quarterCode)
+    ),
+
+  requestQuarterUnlock: (areaCode: AreaCode, quarterCode: QuarterCode, reason: string) =>
+    runLocal<{ lock: QuarterLockRecord }>(() =>
+      localStore.requestQuarterUnlock(memoryToken, areaCode, quarterCode, reason)
+    ),
+
+  reviewQuarterUnlock: (
+    areaCode: AreaCode,
+    quarterCode: QuarterCode,
+    decision: 'approve' | 'reject',
+    reviewNote: string
+  ) =>
+    runLocal<{ lock: QuarterLockRecord }>(() =>
+      localStore.reviewQuarterUnlock(memoryToken, areaCode, quarterCode, decision, reviewNote)
+    ),
+
+  relockAreaQuarter: (areaCode: AreaCode, quarterCode: QuarterCode, note?: string) =>
+    runLocal<{ lock: QuarterLockRecord }>(() =>
+      localStore.relockAreaQuarter(memoryToken, areaCode, quarterCode, note)
+    ),
+
+  exportBackupJson: () =>
+    runLocal<{ filename: string; json: string; exportedAt: string }>(() =>
+      localStore.exportBackupJson(memoryToken)
+    ),
+
+  importBackupJson: (rawJson: string) =>
+    runLocal<{ ok: boolean; assessmentCount: number; announcementCount: number }>(() =>
+      localStore.importBackupJson(memoryToken, rawJson)
+    ),
 
   validateAssessment: (
     assessmentId: number,
@@ -128,7 +173,10 @@ export const mozaigApi = {
   updateQuarter: (
     code: QuarterCode,
     body: { status?: QuarterStatus; deadlineDate?: string }
-  ) => runLocal<{ quarters: QuarterRecord[] }>(() => localStore.updateQuarter(memoryToken, code, body)),
+  ) =>
+    runLocal<{ quarters: QuarterRecord[] }>(() =>
+      localStore.updateQuarter(memoryToken, code, body)
+    ),
 
   updateMilestone: (
     id: number,
@@ -139,7 +187,9 @@ export const mozaigApi = {
       quarterCode?: QuarterCode;
     }
   ) =>
-    runLocal<{ milestone: MilestoneRecord }>(() => localStore.updateMilestone(memoryToken, id, body)),
+    runLocal<{ milestone: MilestoneRecord }>(() =>
+      localStore.updateMilestone(memoryToken, id, body)
+    ),
 
   createReminder: (body: {
     quarterCode: QuarterCode;

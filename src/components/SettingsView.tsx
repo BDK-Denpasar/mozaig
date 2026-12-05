@@ -750,7 +750,9 @@ export function SettingsView({ user, onUnauthorized }: SettingsViewProps) {
                     <td className="py-3 px-4 text-[#1A1A1A]">
                       {u.role === 'ketua_tim'
                         ? 'Ketua Tim ZI / Admin'
-                        : `Koordinator ${u.areaCode.replace('AREA_', 'Area ')}`}
+                        : u.role === 'sekretaris'
+                          ? 'Sekretaris Tim ZI'
+                          : `Koordinator ${u.areaCode.replace('AREA_', 'Area ')}`}
                     </td>
                     <td className="py-3 px-4 font-mono text-[#0A5A2E]">
                       {u.authProvider === 'pin' ? 'PIN Area' : 'Email/Password'}

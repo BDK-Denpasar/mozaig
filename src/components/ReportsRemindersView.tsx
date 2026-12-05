@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
   BellPlus,
@@ -7,12 +7,24 @@ import {
   CheckCircle2,
   Clock,
   Copy,
+  DatabaseBackup,
+  Download,
   Edit3,
   Eye,
+  FileDown,
+  FileSpreadsheet,
+  Lock,
   Trash2,
+  Upload,
   X,
 } from 'lucide-react';
 import { ApiError, mozaigApi } from '../lib/api';
+import {
+  downloadJsonFile,
+  exportQuarterToExcel,
+  exportQuarterToPdf,
+  lockStatusLabel,
+} from '../lib/exporters';
 import {
   copyTextToClipboard,
   formatDateId,
@@ -23,9 +35,12 @@ import {
   quarterStatusLabel,
   validationStatusLabel,
 } from '../lib/format';
+import { isApproverRole } from '../types/mozaig';
 import type {
+  AreaCode,
   MilestoneRecord,
   QuarterCode,
+  QuarterLockRecord,
   QuarterlyReportDetail,
   QuarterlyReportRow,
   QuarterRecord,
@@ -33,11 +48,13 @@ import type {
   ReminderRecord,
   SessionUser,
 } from '../types/mozaig';
+import { ApprovalInboxCard } from './ApprovalInboxCard';
 
 interface ReportsRemindersViewProps {
   user: SessionUser;
   mode: 'laporan' | 'kalender';
   onSwitchMode: (mode: 'laporan' | 'kalender') => void;
+  onOpenAreaAssessment?: (areaCode: AreaCode, quarter?: QuarterCode) => void;
   onUnauthorized: () => void;
 }
 
@@ -55,16 +72,29 @@ export function ReportsRemindersView({
   user,
   mode,
   onSwitchMode,
+  onOpenAreaAssessment,
   onUnauthorized,
 }: ReportsRemindersViewProps) {
-  const isAdmin = user.role === 'ketua_tim';
+  const isAdmin = isApproverRole(user.role);
 
   const [quarters, setQuarters] = useState<QuarterRecord[]>([]);
   const [milestones, setMilestones] = useState<MilestoneRecord[]>([]);
   const [reminders, setReminders] = useState<ReminderRecord[]>([]);
   const [reports, setReports] = useState<QuarterlyReportRow[]>([]);
+  const [quarterLocks, setQuarterLocks] = useState<QuarterLockRecord[]>([]);
   const [loading, setLoading] = useState(true);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [noticeMsg, setNoticeMsg] = useState<string | null>(null);
+
+  // Export & Backup state
+  const [exportingKey, setExportingKey] = useState<string | null>(null);
+  const [backupBusy, setBackupBusy] = useState(false);
+  const [pendingRestore, setPendingRestore] = useState<{
+    filename: string;
+    sizeKb: number;
+    rawJson: string;
+  } | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   // Reminder modal state
   const [reminderQuarter, setReminderQuarter] = useState<QuarterRecord | null>(null);
@@ -93,18 +123,25 @@ export function ReportsRemindersView({
   const [reportDetail, setReportDetail] = useState<QuarterlyReportDetail | null>(null);
   const [loadingDetail, setLoadingDetail] = useState(false);
 
+  const showNotice = (msg: string) => {
+    setNoticeMsg(msg);
+    setTimeout(() => setNoticeMsg((prev) => (prev === msg ? null : prev)), 4500);
+  };
+
   const loadAll = useCallback(async () => {
     setLoading(true);
     setErrorMsg(null);
     try {
-      const [schedRes, repRes] = await Promise.all([
+      const [schedRes, repRes, lockRes] = await Promise.all([
         mozaigApi.getSchedule(),
         mozaigApi.getQuarterlyReports(),
+        mozaigApi.getQuarterLocks().catch(() => ({ locks: [] as QuarterLockRecord[] })),
       ]);
       setQuarters(schedRes.quarters);
       setMilestones(schedRes.milestones);
       setReminders(schedRes.reminders);
       setReports(repRes.reports);
+      setQuarterLocks(lockRes.locks);
     } catch (err) {
       if (err instanceof ApiError && err.status === 401) {
         onUnauthorized();
@@ -223,6 +260,95 @@ export function ReportsRemindersView({
     }
   };
 
+  const handleExportQuarter = async (code: QuarterCode, fmt: 'excel' | 'pdf') => {
+    const key = `${code}-${fmt}`;
+    setExportingKey(key);
+    setErrorMsg(null);
+    try {
+      const detail =
+        reportDetail && reportDetail.quarter.code === code
+          ? reportDetail
+          : await mozaigApi.getQuarterlyReportDetail(code);
+      if (fmt === 'excel') {
+        await exportQuarterToExcel(detail, user);
+        showNotice(`Arsip Excel (.xlsx) ${detail.quarter.label} berhasil diunduh.`);
+      } else {
+        await exportQuarterToPdf(detail, user);
+        showNotice(`Arsip PDF ${detail.quarter.label} berhasil diunduh.`);
+      }
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 401) {
+        onUnauthorized();
+        return;
+      }
+      setErrorMsg(err instanceof Error ? err.message : 'Gagal mengekspor arsip bukti.');
+    } finally {
+      setExportingKey(null);
+    }
+  };
+
+  const handleDownloadBackupJson = async () => {
+    setBackupBusy(true);
+    setErrorMsg(null);
+    try {
+      const res = await mozaigApi.exportBackupJson();
+      downloadJsonFile(res.json, res.filename);
+      showNotice(`File backup ${res.filename} berhasil diunduh (tanpa kredensial PIN).`);
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 401) {
+        onUnauthorized();
+        return;
+      }
+      setErrorMsg(err instanceof Error ? err.message : 'Gagal membuat backup JSON.');
+    } finally {
+      setBackupBusy(false);
+    }
+  };
+
+  const handleSelectRestoreFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    try {
+      const rawJson = await file.text();
+      JSON.parse(rawJson);
+      setPendingRestore({
+        filename: file.name,
+        sizeKb: Math.max(1, Math.round(file.size / 1024)),
+        rawJson,
+      });
+      setErrorMsg(null);
+    } catch {
+      setErrorMsg('File yang dipilih bukan format JSON backup MOZAIG yang valid.');
+      setPendingRestore(null);
+    }
+  };
+
+  const handleConfirmRestore = async () => {
+    if (!pendingRestore) return;
+    setBackupBusy(true);
+    setErrorMsg(null);
+    try {
+      const res = await mozaigApi.importBackupJson(pendingRestore.rawJson);
+      setPendingRestore(null);
+      await loadAll();
+      if (selectedDetailCode) {
+        await handleOpenDetail(selectedDetailCode);
+      }
+      showNotice(
+        `Backup berhasil dipulihkan (${res.assessmentCount} entri indikator & ${res.announcementCount} pengumuman). PIN aktif tetap dipertahankan.`
+      );
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 401) {
+        onUnauthorized();
+        return;
+      }
+      setErrorMsg(err instanceof Error ? err.message : 'Gagal memulihkan file backup JSON.');
+    } finally {
+      setBackupBusy(false);
+    }
+  };
+
   const runningQuarter = quarters.find((q) => q.status === 'berjalan') ?? quarters[3];
 
   return (
@@ -281,6 +407,16 @@ export function ReportsRemindersView({
         </div>
       )}
 
+      {noticeMsg && (
+        <div
+          role="status"
+          className="rounded-lg bg-[#E6F3EB] border border-[#1E9E4A]/45 px-4 py-3 text-sm text-[#0A5A2E] flex items-center gap-2"
+        >
+          <CheckCircle2 className="w-4 h-4 shrink-0 text-[#1E9E4A]" aria-hidden="true" />
+          <span>{noticeMsg}</span>
+        </div>
+      )}
+
       {/* Automatic Warning Banner if any Area hasn't filled in running quarter */}
       {runningQuarter && runningQuarter.unfilledAreas.length > 0 && (
         <div
@@ -316,15 +452,34 @@ export function ReportsRemindersView({
       {/* ======================= MODE: LAPORAN TW ======================= */}
       {mode === 'laporan' && (
         <>
+          {isAdmin && (
+            <ApprovalInboxCard
+              locks={quarterLocks}
+              onRefresh={async () => {
+                await loadAll();
+                if (selectedDetailCode) {
+                  await handleOpenDetail(selectedDetailCode);
+                }
+              }}
+              onOpenArea={onOpenAreaAssessment}
+              onUnauthorized={onUnauthorized}
+            />
+          )}
+
           <section className="mozaig-surface border border-[#CFE0D6] rounded-2xl overflow-hidden">
-            <div className="px-5 py-4 sm:px-6 border-b border-[#E5ECE7]">
-              <h2 className="text-base sm:text-lg font-bold text-[#1A1A1A]">
-                Tabel Laporan Per Triwulan
-              </h2>
-              <p className="text-xs text-[#5A5A5A] mt-0.5">
-                Klik <strong>Lihat Detail</strong> untuk memeriksa nilai per Area serta daftar
-                catatan bukti dan tindak lanjut.
-              </p>
+            <div className="px-5 py-4 sm:px-6 border-b border-[#E5ECE7] flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h2 className="text-base sm:text-lg font-bold text-[#1A1A1A]">
+                  Tabel Laporan &amp; Arsip Bukti Per Triwulan
+                </h2>
+                <p className="text-xs text-[#5A5A5A] mt-0.5">
+                  Unduh arsip bukti resmi per TW dalam format <strong>Excel (.xlsx)</strong> atau{' '}
+                  <strong>PDF</strong>, atau klik <strong>Detail</strong> untuk meninjau indikator.
+                </p>
+              </div>
+              <span className="text-[11px] font-semibold text-[#0A5A2E] bg-[#EEF7F1] border border-[#CFE0D6] px-2.5 py-1 rounded-md">
+                {isAdmin ? 'Ekspor Seluruh 6 Area' : `Ekspor Khusus Area ${user.areaRoman}`}
+              </span>
             </div>
 
             {loading ? (
@@ -343,8 +498,8 @@ export function ReportsRemindersView({
                       <th className="py-3.5 px-4 text-right">Nilai Rata-rata</th>
                       <th className="py-3.5 px-4">Area Terkuat</th>
                       <th className="py-3.5 px-4">Area Terlemah</th>
-                      <th className="py-3.5 px-4">Status</th>
-                      <th className="py-3.5 px-5 text-right">Detail</th>
+                      <th className="py-3.5 px-4">Status &amp; Kunci</th>
+                      <th className="py-3.5 px-5 text-right">Arsip &amp; Detail</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-[#E5ECE7] text-sm tabular-nums">
@@ -425,16 +580,47 @@ export function ReportsRemindersView({
                               Belum Lengkap
                             </span>
                           )}
+                          <p className="text-[11px] text-[#5A5A5A] font-mono mt-0.5 flex items-center gap-1">
+                            <Lock className="w-3 h-3 text-[#0A5A2E]" aria-hidden="true" />
+                            <span>{row.lockedAreasCount}/6 terkunci</span>
+                            {row.pendingUnlockCount > 0 && (
+                              <span className="text-[#B45309] font-semibold">
+                                · {row.pendingUnlockCount} izin edit
+                              </span>
+                            )}
+                          </p>
                         </td>
                         <td className="py-3.5 px-5 text-right">
-                          <button
-                            type="button"
-                            onClick={() => void handleOpenDetail(row.quarterCode)}
-                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#0E7A3E] hover:bg-[#0A5A2E] text-white text-xs font-semibold whitespace-nowrap cursor-pointer"
-                          >
-                            <Eye className="w-3.5 h-3.5" aria-hidden="true" />
-                            Lihat Detail
-                          </button>
+                          <div className="inline-flex items-center justify-end gap-1.5 flex-wrap">
+                            <button
+                              type="button"
+                              disabled={exportingKey !== null}
+                              onClick={() => void handleExportQuarter(row.quarterCode, 'excel')}
+                              title={`Unduh Excel (.xlsx) ${row.label}`}
+                              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-white border border-[#B9CEBF] hover:bg-[#E6F3EB] disabled:opacity-50 text-[#0A5A2E] text-xs font-semibold whitespace-nowrap cursor-pointer"
+                            >
+                              <FileSpreadsheet className="w-3.5 h-3.5" aria-hidden="true" />
+                              {exportingKey === `${row.quarterCode}-excel` ? '...' : 'Excel'}
+                            </button>
+                            <button
+                              type="button"
+                              disabled={exportingKey !== null}
+                              onClick={() => void handleExportQuarter(row.quarterCode, 'pdf')}
+                              title={`Unduh PDF ${row.label}`}
+                              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-white border border-[#E6C7C7] hover:bg-red-50 disabled:opacity-50 text-[#8B1D1D] text-xs font-semibold whitespace-nowrap cursor-pointer"
+                            >
+                              <FileDown className="w-3.5 h-3.5" aria-hidden="true" />
+                              {exportingKey === `${row.quarterCode}-pdf` ? '...' : 'PDF'}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => void handleOpenDetail(row.quarterCode)}
+                              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-[#0E7A3E] hover:bg-[#0A5A2E] text-white text-xs font-semibold whitespace-nowrap cursor-pointer"
+                            >
+                              <Eye className="w-3.5 h-3.5" aria-hidden="true" />
+                              Detail
+                            </button>
+                          </div>
                         </td>
                       </tr>
                     ))}
@@ -459,17 +645,41 @@ export function ReportsRemindersView({
                       : 'Menampilkan nilai semua area beserta seluruh catatan bukti dan tindak lanjut.'}
                   </p>
                 </div>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setSelectedDetailCode(null);
-                    setReportDetail(null);
-                  }}
-                  aria-label="Tutup detail laporan"
-                  className="p-2 rounded-lg text-white hover:bg-white/10 cursor-pointer"
-                >
-                  <X className="w-4 h-4" />
-                </button>
+                <div className="flex items-center gap-2 shrink-0 flex-wrap justify-end">
+                  <button
+                    type="button"
+                    disabled={loadingDetail || !reportDetail || exportingKey !== null}
+                    onClick={() => void handleExportQuarter(selectedDetailCode, 'excel')}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white/12 hover:bg-white/22 border border-[#F4E3A1]/75 text-white disabled:opacity-45 text-xs font-semibold cursor-pointer whitespace-nowrap"
+                  >
+                    <FileSpreadsheet className="w-3.5 h-3.5 text-[#F4E3A1]" aria-hidden="true" />
+                    {exportingKey === `${selectedDetailCode}-excel`
+                      ? 'Menyiapkan...'
+                      : 'Unduh Excel (.xlsx)'}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={loadingDetail || !reportDetail || exportingKey !== null}
+                    onClick={() => void handleExportQuarter(selectedDetailCode, 'pdf')}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white/12 hover:bg-white/22 border border-[#F4E3A1]/75 text-white disabled:opacity-45 text-xs font-semibold cursor-pointer whitespace-nowrap"
+                  >
+                    <FileDown className="w-3.5 h-3.5 text-[#F4E3A1]" aria-hidden="true" />
+                    {exportingKey === `${selectedDetailCode}-pdf`
+                      ? 'Menyiapkan...'
+                      : 'Unduh PDF'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSelectedDetailCode(null);
+                      setReportDetail(null);
+                    }}
+                    aria-label="Tutup detail laporan"
+                    className="p-2 rounded-lg text-white hover:bg-white/10 cursor-pointer"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
               </div>
 
               {loadingDetail || !reportDetail ? (
@@ -521,39 +731,60 @@ export function ReportsRemindersView({
                             <th className="py-2.5 px-3 text-right font-semibold">% Reform</th>
                             <th className="py-2.5 px-3 text-right font-semibold">Pengungkit</th>
                             <th className="py-2.5 px-3 text-right font-semibold">Reform</th>
+                            <th className="py-2.5 px-3 text-right font-semibold">Status Kunci</th>
                           </tr>
                         </thead>
                         <tbody className="divide-y divide-[#E5ECE7]">
-                          {reportDetail.areas.map((a) => (
-                            <tr
-                              key={a.code}
-                              className={a.filledCount === 0 ? 'bg-[#FDF2F2]' : ''}
-                            >
-                              <td className="py-2.5 px-3 font-medium text-[#1A1A1A]">
-                                Area {a.roman} — {a.name}
-                                {a.filledCount === 0 && (
-                                  <span className="ml-2 text-[#D32F2F] font-semibold">
-                                    (Belum Mengisi)
+                          {reportDetail.areas.map((a) => {
+                            const areaLock = reportDetail.locks?.find(
+                              (l) => l.areaCode === a.code
+                            );
+                            return (
+                              <tr
+                                key={a.code}
+                                className={a.filledCount === 0 ? 'bg-[#FDF2F2]' : ''}
+                              >
+                                <td className="py-2.5 px-3 font-medium text-[#1A1A1A]">
+                                  Area {a.roman} — {a.name}
+                                  {a.filledCount === 0 && (
+                                    <span className="ml-2 text-[#D32F2F] font-semibold">
+                                      (Belum Mengisi)
+                                    </span>
+                                  )}
+                                </td>
+                                <td className="py-2.5 px-3 text-right font-mono">
+                                  {a.filledCount}/{a.totalIndicators}
+                                </td>
+                                <td className="py-2.5 px-3 text-right font-mono font-semibold text-[#0A5A2E]">
+                                  {formatPct(a.pemenuhanPct)}
+                                </td>
+                                <td className="py-2.5 px-3 text-right font-mono font-semibold text-[#85660C]">
+                                  {formatPct(a.reformPct)}
+                                </td>
+                                <td className="py-2.5 px-3 text-right font-mono">
+                                  {formatNumberId(a.scorePengungkit)}
+                                </td>
+                                <td className="py-2.5 px-3 text-right font-mono">
+                                  {formatNumberId(a.scoreReform)}
+                                </td>
+                                <td className="py-2.5 px-3 text-right whitespace-nowrap">
+                                  <span
+                                    className={`font-semibold ${
+                                      areaLock?.status === 'submitted'
+                                        ? 'text-[#0A5A2E]'
+                                        : areaLock?.status === 'unlock_requested'
+                                          ? 'text-[#B45309]'
+                                          : areaLock?.status === 'unlocked'
+                                            ? 'text-teal-700'
+                                            : 'text-[#5A5A5A]'
+                                    }`}
+                                  >
+                                    {areaLock ? lockStatusLabel(areaLock.status) : 'Draf'}
                                   </span>
-                                )}
-                              </td>
-                              <td className="py-2.5 px-3 text-right font-mono">
-                                {a.filledCount}/{a.totalIndicators}
-                              </td>
-                              <td className="py-2.5 px-3 text-right font-mono font-semibold text-[#0A5A2E]">
-                                {formatPct(a.pemenuhanPct)}
-                              </td>
-                              <td className="py-2.5 px-3 text-right font-mono font-semibold text-[#85660C]">
-                                {formatPct(a.reformPct)}
-                              </td>
-                              <td className="py-2.5 px-3 text-right font-mono">
-                                {formatNumberId(a.scorePengungkit)}
-                              </td>
-                              <td className="py-2.5 px-3 text-right font-mono">
-                                {formatNumberId(a.scoreReform)}
-                              </td>
-                            </tr>
-                          ))}
+                                </td>
+                              </tr>
+                            );
+                          })}
                         </tbody>
                       </table>
                     </div>
@@ -630,6 +861,90 @@ export function ReportsRemindersView({
                         </div>
                       ))}
                     </div>
+                  </div>
+                </div>
+              )}
+            </section>
+          )}
+          {/* Backup & Pulihkan Arsip Data (.json) for Sekretaris & Ketua Tim ZI */}
+          {isAdmin && (
+            <section className="mozaig-surface border border-[#CFE0D6] border-t-[3px] border-t-[#C9A227] rounded-2xl p-5 sm:p-6 space-y-4">
+              <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+                <div className="flex items-start gap-3 min-w-0">
+                  <span className="w-10 h-10 rounded-xl bg-[#E6F3EB] border border-[#B9CEBF] text-[#0A5A2E] flex items-center justify-center shrink-0">
+                    <DatabaseBackup className="w-5 h-5" aria-hidden="true" />
+                  </span>
+                  <div className="min-w-0">
+                    <h3 className="text-sm sm:text-base font-bold text-[#0A3A24]">
+                      Backup &amp; Pulihkan Arsip Data Lokal (.json)
+                    </h3>
+                    <p className="text-xs text-[#4E5E55] mt-0.5 leading-relaxed max-w-2xl">
+                      Simpan cadangan menyeluruh data TW I–IV, status kunci &amp; log approval,
+                      prasyarat WBBM, pengumuman, serta jadwal Monev untuk arsip atau pemindahan
+                      antarperangkat. Kredensial PIN tidak disertakan demi keamanan.
+                    </p>
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+                  <button
+                    type="button"
+                    disabled={backupBusy}
+                    onClick={() => void handleDownloadBackupJson()}
+                    className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-[#0E7A3E] hover:bg-[#0A5A2E] disabled:opacity-50 text-white text-xs font-semibold cursor-pointer whitespace-nowrap"
+                  >
+                    <Download className="w-3.5 h-3.5" aria-hidden="true" />
+                    {backupBusy ? 'Menyiapkan...' : 'Unduh Backup JSON'}
+                  </button>
+
+                  <input
+                    ref={fileInputRef}
+                    type="file"
+                    accept=".json,application/json"
+                    onChange={(e) => void handleSelectRestoreFile(e)}
+                    className="hidden"
+                  />
+                  <button
+                    type="button"
+                    disabled={backupBusy}
+                    onClick={() => fileInputRef.current?.click()}
+                    className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-white border border-[#0E7A3E] text-[#0A5A2E] hover:bg-[#ECF5EF] disabled:opacity-50 text-xs font-semibold cursor-pointer whitespace-nowrap"
+                  >
+                    <Upload className="w-3.5 h-3.5" aria-hidden="true" />
+                    Pulihkan dari JSON
+                  </button>
+                </div>
+              </div>
+
+              {pendingRestore && (
+                <div className="rounded-xl bg-[#FFFBEB] border border-[#E5C158] px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <div className="text-xs text-[#3F3515]">
+                    <p className="font-bold text-[#0A3A24]">
+                      Konfirmasi Pemulihan: {pendingRestore.filename} ({pendingRestore.sizeKb} KB)
+                    </p>
+                    <p className="mt-0.5">
+                      Data penilaian, kunci TW, pengumuman, dan jadwal di browser ini akan
+                      digantikan dengan isi file backup. PIN akun yang aktif tetap dipertahankan.
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-2 shrink-0">
+                    <button
+                      type="button"
+                      disabled={backupBusy}
+                      onClick={() => void handleConfirmRestore()}
+                      className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#0A5A2E] hover:bg-[#06381C] disabled:opacity-50 text-white text-xs font-semibold cursor-pointer whitespace-nowrap"
+                    >
+                      <Check className="w-3.5 h-3.5" aria-hidden="true" />
+                      {backupBusy ? 'Memulihkan...' : 'Ya, Pulihkan Data'}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={backupBusy}
+                      onClick={() => setPendingRestore(null)}
+                      className="px-3 py-2 rounded-lg bg-white border border-[#C6D4CB] text-[#4E5E55] text-xs font-semibold cursor-pointer"
+                    >
+                      Batal
+                    </button>
                   </div>
                 </div>
               )}

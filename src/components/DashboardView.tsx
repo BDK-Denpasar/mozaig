@@ -21,6 +21,7 @@ import {
 } from 'recharts';
 import { ApiError, mozaigApi } from '../lib/api';
 import { formatDateTimeId, formatNumberId, formatPct } from '../lib/format';
+import { isApproverRole } from '../types/mozaig';
 import type {
   AreaCode,
   DashboardPayload,
@@ -56,7 +57,7 @@ export function DashboardView({
   onOpenReminders,
   onUnauthorized,
 }: DashboardViewProps) {
-  const isAdmin = user.role === 'ketua_tim';
+  const isAdmin = isApproverRole(user.role);
   const [data, setData] = useState<DashboardPayload | null>(null);
   const [loading, setLoading] = useState(true);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);

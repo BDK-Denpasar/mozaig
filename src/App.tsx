@@ -8,6 +8,7 @@ import { ReportsRemindersView } from './components/ReportsRemindersView';
 import { SelfAssessmentView } from './components/SelfAssessmentView';
 import { SettingsView } from './components/SettingsView';
 import { mozaigApi, setAuthToken } from './lib/api';
+import { isApproverRole } from './types/mozaig';
 import type {
   AreaCode,
   QuarterCode,
@@ -31,7 +32,7 @@ export default function App() {
       setAdminAreaCode(loggedInUser.areaCode as AreaCode);
       setActiveTab('assessment');
     } else {
-      // Ketua Tim ZI / Admin enters on the official Beranda (with TPI 2026 banner & 6 Area cards)
+      // Ketua Tim ZI / Sekretaris enters on the official Beranda (with TPI 2026 banner & 6 Area cards)
       setActiveTab('beranda');
     }
   }, []);
@@ -51,7 +52,7 @@ export default function App() {
 
   const handleOpenAreaAssessment = useCallback(
     (areaCode: AreaCode, quarter?: QuarterCode) => {
-      if (user?.role === 'ketua_tim') {
+      if (user && isApproverRole(user.role)) {
         setAdminAreaCode(areaCode);
       }
       if (quarter) {
@@ -59,7 +60,7 @@ export default function App() {
       }
       setActiveTab('assessment');
     },
-    [user?.role]
+    [user]
   );
 
   if (!user) {
@@ -115,6 +116,7 @@ export default function App() {
           user={user}
           mode={activeTab}
           onSwitchMode={(nextMode) => setActiveTab(nextMode)}
+          onOpenAreaAssessment={handleOpenAreaAssessment}
           onUnauthorized={handleUnauthorized}
         />
       )}

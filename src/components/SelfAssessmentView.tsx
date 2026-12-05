@@ -3,19 +3,34 @@ import {
   AlertTriangle,
   Check,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   Clock,
+  FileDown,
+  FileSpreadsheet,
+  History,
+  Lock,
   RotateCcw,
   Save,
   Search,
+  Send,
   ShieldCheck,
+  Unlock,
+  XCircle,
 } from 'lucide-react';
 import { ApiError, mozaigApi } from '../lib/api';
+import {
+  exportQuarterToExcel,
+  exportQuarterToPdf,
+  lockStatusLabel,
+} from '../lib/exporters';
 import {
   formatDateTimeId,
   formatNumberId,
   formatPct,
   validationStatusLabel,
 } from '../lib/format';
+import { isApproverRole } from '../types/mozaig';
 import type {
   AreaCode,
   AreaDefinition,
@@ -24,6 +39,8 @@ import type {
   IndicatorStatus,
   IndicatorWithAssessment,
   QuarterCode,
+  QuarterLockLogEntry,
+  QuarterLockRecord,
   SessionUser,
   ValidationStatus,
 } from '../types/mozaig';
@@ -89,7 +106,7 @@ export function SelfAssessmentView({
   onChangeQuarterCode,
   onUnauthorized,
 }: SelfAssessmentViewProps) {
-  const isAdmin = user.role === 'ketua_tim';
+  const isAdmin = isApproverRole(user.role);
   // Enforce coordinator is ALWAYS locked to their own area — never falls back to Area I
   const effectiveAreaCode: AreaCode = isAdmin
     ? selectedAreaCode
@@ -97,6 +114,7 @@ export function SelfAssessmentView({
 
   const [area, setArea] = useState<AreaDefinition | null>(null);
   const [summary, setSummary] = useState<AreaSummaryMetric | null>(null);
+  const [lock, setLock] = useState<QuarterLockRecord | null>(null);
   const [overallTotals, setOverallTotals] = useState<DashboardPayload['totals'] | null>(null);
   const [allAreaBadges, setAllAreaBadges] = useState<AreaSummaryMetric[]>([]);
   const [indicators, setIndicators] = useState<IndicatorWithAssessment[]>([]);
@@ -111,8 +129,21 @@ export function SelfAssessmentView({
   const [validatingId, setValidatingId] = useState<string | null>(null);
   const [globalNotice, setGlobalNotice] = useState<string | null>(null);
 
+  // Lock & Approval UI state
+  const [confirmSubmit, setConfirmSubmit] = useState(false);
+  const [showUnlockForm, setShowUnlockForm] = useState(false);
+  const [unlockReason, setUnlockReason] = useState('');
+  const [reviewNote, setReviewNote] = useState('');
+  const [lockBusy, setLockBusy] = useState(false);
+  const [showLockHistory, setShowLockHistory] = useState(false);
+  const [exportingFmt, setExportingFmt] = useState<'excel' | 'pdf' | null>(null);
+
   const [searchQuery, setSearchQuery] = useState('');
   const [filterMode, setFilterMode] = useState<FilterMode>('semua');
+
+  const isLockedForMe =
+    !isAdmin &&
+    Boolean(lock && (lock.status === 'submitted' || lock.status === 'unlock_requested'));
 
   const loadData = useCallback(async () => {
     setLoading(true);
@@ -125,6 +156,7 @@ export function SelfAssessmentView({
 
       setArea(areaRes.area);
       setSummary(areaRes.summary);
+      setLock(areaRes.lock);
       setOverallTotals(areaRes.overallTotals);
       setIndicators(areaRes.indicators);
       if (dashRes) {
@@ -161,10 +193,16 @@ export function SelfAssessmentView({
   }, [effectiveAreaCode, quarterCode, isAdmin, onUnauthorized]);
 
   useEffect(() => {
+    setConfirmSubmit(false);
+    setShowUnlockForm(false);
+    setUnlockReason('');
+    setReviewNote('');
+    setShowLockHistory(false);
     void loadData();
   }, [loadData]);
 
   const updateDraft = (id: string, patch: Partial<DraftState>) => {
+    if (isLockedForMe) return;
     setDrafts((prev) => {
       const cur = prev[id];
       if (!cur) return prev;
@@ -299,6 +337,164 @@ export function SelfAssessmentView({
       setErrorMsg(err instanceof Error ? err.message : 'Gagal menyimpan validasi.');
     } finally {
       setValidatingId(null);
+    }
+  };
+
+  const showNotice = (msg: string) => {
+    setGlobalNotice(msg);
+    setTimeout(() => setGlobalNotice((prev) => (prev === msg ? null : prev)), 4000);
+  };
+
+  const handleSubmitFinal = async () => {
+    setLockBusy(true);
+    setErrorMsg(null);
+    try {
+      if (dirtyIds.length > 0 && !isLockedForMe) {
+        const items = dirtyIds.map((id) => {
+          const d = drafts[id];
+          return {
+            indicatorId: id,
+            quarterCode,
+            status: d.status,
+            score: d.score,
+            reformScore: d.reformScore,
+            evidenceNote: d.evidenceNote,
+            followUpNote: d.followUpNote,
+          };
+        });
+        await mozaigApi.saveAssessmentsBatch(items);
+      }
+      await mozaigApi.submitAreaQuarter(effectiveAreaCode, quarterCode);
+      setConfirmSubmit(false);
+      await loadData();
+      showNotice(
+        `Submit final ${currentQuarterMeta.label} berhasil. Data Area ${area?.roman ?? ''} kini terkunci.`
+      );
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 401) {
+        onUnauthorized();
+        return;
+      }
+      setErrorMsg(err instanceof Error ? err.message : 'Gagal melakukan submit final triwulan.');
+    } finally {
+      setLockBusy(false);
+    }
+  };
+
+  const handleRequestUnlock = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const cleaned = unlockReason.trim();
+    if (cleaned.length < 8) {
+      setErrorMsg('Tuliskan alasan pengajuan izin edit minimal 8 karakter.');
+      return;
+    }
+    setLockBusy(true);
+    setErrorMsg(null);
+    try {
+      await mozaigApi.requestQuarterUnlock(effectiveAreaCode, quarterCode, cleaned);
+      setShowUnlockForm(false);
+      setUnlockReason('');
+      await loadData();
+      showNotice(
+        `Pengajuan izin edit ${currentQuarterMeta.label} terkirim. Menunggu persetujuan Sekretaris / Ketua Tim ZI.`
+      );
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 401) {
+        onUnauthorized();
+        return;
+      }
+      setErrorMsg(err instanceof Error ? err.message : 'Gagal mengirim pengajuan izin edit.');
+    } finally {
+      setLockBusy(false);
+    }
+  };
+
+  const handleReviewUnlock = async (decision: 'approve' | 'reject') => {
+    const cleaned = reviewNote.trim();
+    if (decision === 'reject' && cleaned.length < 4) {
+      setErrorMsg('Tuliskan catatan singkat alasan penolakan minimal 4 karakter.');
+      return;
+    }
+    setLockBusy(true);
+    setErrorMsg(null);
+    try {
+      await mozaigApi.reviewQuarterUnlock(effectiveAreaCode, quarterCode, decision, cleaned);
+      setReviewNote('');
+      await loadData();
+      showNotice(
+        decision === 'approve'
+          ? `Kunci ${currentQuarterMeta.label} Area ${area?.roman ?? ''} dibuka untuk revisi koordinator.`
+          : `Pengajuan edit ditolak. ${currentQuarterMeta.label} Area ${area?.roman ?? ''} tetap terkunci.`
+      );
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 401) {
+        onUnauthorized();
+        return;
+      }
+      setErrorMsg(err instanceof Error ? err.message : 'Gagal memproses persetujuan.');
+    } finally {
+      setLockBusy(false);
+    }
+  };
+
+  const handleRelock = async () => {
+    setLockBusy(true);
+    setErrorMsg(null);
+    try {
+      await mozaigApi.relockAreaQuarter(
+        effectiveAreaCode,
+        quarterCode,
+        reviewNote.trim() || undefined
+      );
+      setReviewNote('');
+      await loadData();
+      showNotice(`${currentQuarterMeta.label} Area ${area?.roman ?? ''} berhasil dikunci kembali.`);
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 401) {
+        onUnauthorized();
+        return;
+      }
+      setErrorMsg(err instanceof Error ? err.message : 'Gagal mengunci kembali triwulan.');
+    } finally {
+      setLockBusy(false);
+    }
+  };
+
+  const handleExportQuarter = async (fmt: 'excel' | 'pdf') => {
+    setExportingFmt(fmt);
+    setErrorMsg(null);
+    try {
+      const detail = await mozaigApi.getQuarterlyReportDetail(quarterCode);
+      if (fmt === 'excel') {
+        await exportQuarterToExcel(detail, user);
+        showNotice(`Arsip Excel ${currentQuarterMeta.label} berhasil diunduh.`);
+      } else {
+        await exportQuarterToPdf(detail, user);
+        showNotice(`Arsip PDF ${currentQuarterMeta.label} berhasil diunduh.`);
+      }
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 401) {
+        onUnauthorized();
+        return;
+      }
+      setErrorMsg(err instanceof Error ? err.message : 'Gagal mengekspor arsip bukti.');
+    } finally {
+      setExportingFmt(null);
+    }
+  };
+
+  const actionLabel = (action: QuarterLockLogEntry['action']) => {
+    switch (action) {
+      case 'submit':
+        return 'Submit Final';
+      case 'request_unlock':
+        return 'Ajukan Izin Edit';
+      case 'approve_unlock':
+        return 'Disetujui (Buka Kunci)';
+      case 'reject_unlock':
+        return 'Ditolak (Tetap Terkunci)';
+      case 'relock':
+        return 'Dikunci Kembali';
     }
   };
 
@@ -532,6 +728,331 @@ export function SelfAssessmentView({
         </section>
       )}
 
+      {/* Status Kunci 1x Submit Triwulan + Approval + Quick Export */}
+      {!loading && lock && summary && (
+        <section
+          aria-label="Status Kunci dan Ekspor Triwulan"
+          className={`rounded-2xl border overflow-hidden ${
+            lock.status === 'submitted'
+              ? 'bg-[#F2F8F4] border-[#8EC0A3]'
+              : lock.status === 'unlock_requested'
+                ? 'bg-[#FFFDF2] border-[#E5C158]'
+                : lock.status === 'unlocked'
+                  ? 'bg-[#F0F7FA] border-[#8AB8CA]'
+                  : 'bg-white border-[#CFE0D6]'
+          }`}
+        >
+          <div className="px-4 py-3.5 sm:px-5 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+            <div className="flex items-start gap-3 min-w-0">
+              <span
+                className={`w-9 h-9 rounded-xl flex items-center justify-center shrink-0 mt-0.5 ${
+                  lock.status === 'submitted'
+                    ? 'bg-[#0A5A2E] text-[#F4E3A1]'
+                    : lock.status === 'unlock_requested'
+                      ? 'bg-[#C98A00] text-white'
+                      : lock.status === 'unlocked'
+                        ? 'bg-teal-700 text-white'
+                        : 'bg-[#E6F3EB] text-[#0A5A2E]'
+                }`}
+              >
+                {lock.status === 'submitted' ? (
+                  <Lock className="w-4 h-4" aria-hidden="true" />
+                ) : lock.status === 'unlock_requested' ? (
+                  <Clock className="w-4 h-4" aria-hidden="true" />
+                ) : (
+                  <Unlock className="w-4 h-4" aria-hidden="true" />
+                )}
+              </span>
+
+              <div className="min-w-0">
+                <div className="flex flex-wrap items-center gap-2">
+                  <p className="text-xs sm:text-sm font-bold text-[#0A3A24]">
+                    Status {currentQuarterMeta.label}: {lockStatusLabel(lock.status)}
+                  </p>
+                  <span className="text-[11px] font-mono text-[#4E5E55]">
+                    · 1x submit per triwulan
+                    {lock.submitCount > 0 ? ` (submit ke-${lock.submitCount})` : ''}
+                  </span>
+                </div>
+
+                {lock.status === 'draft' && (
+                  <p className="text-xs text-[#4E5E55] mt-0.5">
+                    Lengkapi seluruh indikator lalu klik <strong>Submit Final</strong>. Setelah
+                    disubmit, pengeditan ulang memerlukan persetujuan Sekretaris / Ketua Tim ZI.
+                  </p>
+                )}
+
+                {lock.status === 'submitted' && (
+                  <p className="text-xs text-[#385344] mt-0.5">
+                    Disubmit oleh{' '}
+                    <strong className="text-[#0A3A24]">{lock.submittedBy || 'Koordinator'}</strong>{' '}
+                    pada {formatDateTimeId(lock.submittedAt)}.
+                    {!isAdmin
+                      ? ' Formulir terkunci (hanya baca). Ajukan izin edit jika ada perbaikan.'
+                      : ' Anda dapat memvalidasi atau meninjau catatan bukti.'}
+                  </p>
+                )}
+
+                {lock.status === 'submitted' && lock.reviewNote && lock.reviewedBy && (
+                  <p className="text-xs text-[#9A3412] mt-1 bg-[#FFF7ED] border border-[#FED7AA] rounded-lg px-2.5 py-1.5 inline-block">
+                    <strong>Catatan terakhir ({lock.reviewedBy}):</strong> {lock.reviewNote}
+                  </p>
+                )}
+
+                {lock.status === 'unlock_requested' && (
+                  <div className="text-xs text-[#5C4404] mt-0.5 space-y-0.5">
+                    <p>
+                      Pengajuan izin edit oleh{' '}
+                      <strong>{lock.unlockRequestedBy || 'Koordinator'}</strong> (
+                      {formatDateTimeId(lock.unlockRequestedAt)}) — menunggu approval Sekretaris /
+                      Ketua Tim ZI.
+                    </p>
+                    <p className="font-medium">Alasan: &ldquo;{lock.unlockReason}&rdquo;</p>
+                  </div>
+                )}
+
+                {lock.status === 'unlocked' && (
+                  <p className="text-xs text-[#164E63] mt-0.5">
+                    Dibuka untuk revisi oleh{' '}
+                    <strong>{lock.reviewedBy || 'Tim ZI'}</strong> (
+                    {lock.reviewedByRole || 'Approver'}) · {formatDateTimeId(lock.reviewedAt)}
+                    {lock.reviewNote ? ` · Catatan: "${lock.reviewNote}"` : ''}. Lakukan perbaikan
+                    lalu klik <strong>Submit Ulang Final</strong>.
+                  </p>
+                )}
+              </div>
+            </div>
+
+            {/* Right Actions: Lock Action + Quick Export Excel/PDF + History Toggle */}
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              {(lock.status === 'draft' || lock.status === 'unlocked') && !confirmSubmit && (
+                <button
+                  type="button"
+                  disabled={lockBusy || (summary.filledCount === 0 && dirtyIds.length === 0)}
+                  onClick={() => setConfirmSubmit(true)}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#0A5A2E] hover:bg-[#06381C] disabled:opacity-45 text-white text-xs font-semibold border border-[#D4AF37] cursor-pointer whitespace-nowrap"
+                >
+                  <Send className="w-3.5 h-3.5 text-[#F4E3A1]" aria-hidden="true" />
+                  {lock.status === 'unlocked'
+                    ? `Submit Ulang Final ${currentQuarterMeta.label}`
+                    : `Submit Final ${currentQuarterMeta.label}`}
+                </button>
+              )}
+
+              {lock.status === 'unlocked' && isAdmin && (
+                <button
+                  type="button"
+                  disabled={lockBusy}
+                  onClick={() => void handleRelock()}
+                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-white border border-teal-700 text-teal-800 hover:bg-teal-50 disabled:opacity-50 text-xs font-semibold cursor-pointer whitespace-nowrap"
+                >
+                  <Lock className="w-3.5 h-3.5" aria-hidden="true" />
+                  Kunci Kembali
+                </button>
+              )}
+
+              {lock.status === 'submitted' && !isAdmin && !showUnlockForm && (
+                <button
+                  type="button"
+                  onClick={() => setShowUnlockForm(true)}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-white border border-[#C9A227] text-[#7A5900] hover:bg-[#FFFBEB] text-xs font-semibold cursor-pointer whitespace-nowrap"
+                >
+                  <Unlock className="w-3.5 h-3.5" aria-hidden="true" />
+                  Ajukan Izin Edit
+                </button>
+              )}
+
+              <button
+                type="button"
+                disabled={exportingFmt !== null}
+                onClick={() => void handleExportQuarter('excel')}
+                title={`Unduh arsip Excel (.xlsx) ${currentQuarterMeta.label}`}
+                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-white border border-[#B9CEBF] text-[#0A5A2E] hover:bg-[#E6F3EB] disabled:opacity-50 text-xs font-semibold cursor-pointer whitespace-nowrap"
+              >
+                <FileSpreadsheet className="w-3.5 h-3.5" aria-hidden="true" />
+                {exportingFmt === 'excel' ? 'Menyiapkan...' : 'Excel'}
+              </button>
+
+              <button
+                type="button"
+                disabled={exportingFmt !== null}
+                onClick={() => void handleExportQuarter('pdf')}
+                title={`Unduh arsip PDF ${currentQuarterMeta.label}`}
+                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-white border border-[#B9CEBF] text-[#7F1D1D] hover:bg-red-50 disabled:opacity-50 text-xs font-semibold cursor-pointer whitespace-nowrap"
+              >
+                <FileDown className="w-3.5 h-3.5" aria-hidden="true" />
+                {exportingFmt === 'pdf' ? 'Menyiapkan...' : 'PDF'}
+              </button>
+
+              {lock.history.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setShowLockHistory((v) => !v)}
+                  className="inline-flex items-center gap-1 px-2.5 py-2 rounded-lg bg-white/80 border border-[#D4E0D8] text-[#4E5E55] hover:text-[#0A3A24] text-xs font-medium cursor-pointer whitespace-nowrap"
+                >
+                  <History className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>Log ({lock.history.length})</span>
+                  {showLockHistory ? (
+                    <ChevronUp className="w-3.5 h-3.5" aria-hidden="true" />
+                  ) : (
+                    <ChevronDown className="w-3.5 h-3.5" aria-hidden="true" />
+                  )}
+                </button>
+              )}
+            </div>
+          </div>
+
+          {/* Inline Confirmation for Submit Final */}
+          {confirmSubmit && (lock.status === 'draft' || lock.status === 'unlocked') && (
+            <div className="px-4 py-3 sm:px-5 bg-[#FCF9EF] border-t border-[#E9D9A4] flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="text-xs text-[#3F3515]">
+                <p className="font-bold text-[#0A3A24]">
+                  Konfirmasi Submit Final Area {area?.roman} — {currentQuarterMeta.label}
+                </p>
+                <p className="mt-0.5">
+                  {summary.filledCount < summary.totalIndicators
+                    ? `Perhatian: baru ${summary.filledCount} dari ${summary.totalIndicators} indikator tersimpan. `
+                    : `Seluruh ${summary.totalIndicators} indikator sudah terisi. `}
+                  {dirtyIds.length > 0
+                    ? `${dirtyIds.length} perubahan belum tersimpan akan otomatis ikut disimpan. `
+                    : ''}
+                  Setelah disubmit, formulir <strong>terkunci</strong> dan perubahan ulang wajib
+                  mendapat approval Sekretaris / Ketua Tim ZI.
+                </p>
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  disabled={lockBusy}
+                  onClick={() => void handleSubmitFinal()}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#0E7A3E] hover:bg-[#0A5A2E] disabled:opacity-50 text-white text-xs font-semibold cursor-pointer whitespace-nowrap"
+                >
+                  <Check className="w-3.5 h-3.5" aria-hidden="true" />
+                  {lockBusy ? 'Mengunci...' : 'Ya, Submit & Kunci'}
+                </button>
+                <button
+                  type="button"
+                  disabled={lockBusy}
+                  onClick={() => setConfirmSubmit(false)}
+                  className="px-3 py-2 rounded-lg bg-white border border-[#C6D4CB] text-[#4E5E55] hover:bg-slate-50 text-xs font-semibold cursor-pointer"
+                >
+                  Batal
+                </button>
+              </div>
+            </div>
+          )}
+
+          {/* Coordinator Inline Unlock Request Form */}
+          {showUnlockForm && lock.status === 'submitted' && !isAdmin && (
+            <form
+              onSubmit={handleRequestUnlock}
+              className="px-4 py-3.5 sm:px-5 bg-white border-t border-[#D4E2D9] space-y-2.5"
+            >
+              <label
+                htmlFor="unlock-reason-input"
+                className="block text-xs font-bold text-[#0A3A24]"
+              >
+                Alasan Pengajuan Izin Edit {currentQuarterMeta.label} (min. 8 karakter)
+              </label>
+              <textarea
+                id="unlock-reason-input"
+                rows={2}
+                required
+                minLength={8}
+                maxLength={400}
+                value={unlockReason}
+                onChange={(e) => setUnlockReason(e.target.value)}
+                placeholder="Contoh: Pembaruan nomor SK terbaru dan koreksi catatan bukti indikator A1-03..."
+                className="w-full rounded-lg border border-[#C6D4CB] bg-white px-3 py-2 text-xs sm:text-sm text-[#1A1A1A] placeholder:text-slate-400 focus:outline-none focus:border-[#0E7A3E] focus:ring-2 focus:ring-[#0E7A3E]/15"
+              />
+              <div className="flex items-center gap-2 justify-end">
+                <button
+                  type="button"
+                  disabled={lockBusy}
+                  onClick={() => {
+                    setShowUnlockForm(false);
+                    setUnlockReason('');
+                  }}
+                  className="px-3 py-1.5 rounded-lg bg-white border border-[#C6D4CB] text-[#4E5E55] text-xs font-semibold cursor-pointer"
+                >
+                  Batal
+                </button>
+                <button
+                  type="submit"
+                  disabled={lockBusy || unlockReason.trim().length < 8}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-[#0E7A3E] hover:bg-[#0A5A2E] disabled:opacity-50 text-white text-xs font-semibold cursor-pointer"
+                >
+                  <Send className="w-3.5 h-3.5" aria-hidden="true" />
+                  {lockBusy ? 'Mengirim...' : 'Kirim Pengajuan Approval'}
+                </button>
+              </div>
+            </form>
+          )}
+
+          {/* Approver Inline Approve / Reject Panel */}
+          {isAdmin && lock.status === 'unlock_requested' && (
+            <div className="px-4 py-3 sm:px-5 bg-[#FFFBEB] border-t border-[#E5C158]/80 flex flex-col sm:flex-row sm:items-center gap-2.5">
+              <input
+                type="text"
+                maxLength={240}
+                value={reviewNote}
+                onChange={(e) => setReviewNote(e.target.value)}
+                placeholder="Catatan persetujuan / alasan penolakan (wajib jika menolak)..."
+                className="flex-1 h-9 px-3 rounded-lg border border-[#D8C78A] bg-white text-xs text-[#1A1A1A] placeholder:text-slate-400 focus:outline-none focus:border-[#0E7A3E]"
+              />
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  disabled={lockBusy}
+                  onClick={() => void handleReviewUnlock('approve')}
+                  className="inline-flex items-center gap-1.5 h-9 px-3.5 rounded-lg bg-[#0E7A3E] hover:bg-[#0A5A2E] disabled:opacity-50 text-white text-xs font-semibold cursor-pointer whitespace-nowrap"
+                >
+                  <Unlock className="w-3.5 h-3.5" aria-hidden="true" />
+                  {lockBusy ? 'Memproses...' : 'Setujui (Buka Kunci)'}
+                </button>
+                <button
+                  type="button"
+                  disabled={lockBusy}
+                  onClick={() => void handleReviewUnlock('reject')}
+                  className="inline-flex items-center gap-1.5 h-9 px-3 rounded-lg bg-white border border-red-300 text-[#B71C1C] hover:bg-red-50 disabled:opacity-50 text-xs font-semibold cursor-pointer whitespace-nowrap"
+                >
+                  <XCircle className="w-3.5 h-3.5" aria-hidden="true" />
+                  Tolak
+                </button>
+              </div>
+            </div>
+          )}
+
+          {/* Collapsible Audit History */}
+          {showLockHistory && lock.history.length > 0 && (
+            <div className="px-4 py-3 sm:px-5 bg-white/90 border-t border-[#DCE6E0]">
+              <p className="text-[11px] font-bold text-[#0A5A2E] uppercase tracking-wider mb-2">
+                Riwayat Kunci &amp; Persetujuan ({currentQuarterMeta.label})
+              </p>
+              <ul className="space-y-1.5 text-xs">
+                {[...lock.history].reverse().map((h, idx) => (
+                  <li
+                    key={`${h.at}-${idx}`}
+                    className="flex flex-wrap items-baseline justify-between gap-2 py-1 border-b border-[#EDF2EE] last:border-b-0"
+                  >
+                    <div className="min-w-0">
+                      <span className="font-semibold text-[#0A3A24]">{actionLabel(h.action)}</span>{' '}
+                      <span className="text-[#4E5E55]">
+                        oleh <strong>{h.byName}</strong> ({h.byRoleLabel})
+                      </span>
+                      {h.note && <span className="text-[#5A5A5A]"> — {h.note}</span>}
+                    </div>
+                    <span className="text-[11px] font-mono text-[#5A5A5A] tabular-nums shrink-0">
+                      {formatDateTimeId(h.at)}
+                    </span>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
+        </section>
+      )}
+
       {/* Unfilled Area 0% Urgent Prompt */}
       {!loading && summary && summary.filledCount === 0 && (
         <div className="rounded-xl bg-[#FDF2F2] border border-[#D32F2F]/50 px-5 py-4 flex items-start gap-3">
@@ -591,7 +1112,7 @@ export function SelfAssessmentView({
           </div>
         </div>
 
-        {dirtyIds.length > 0 && (
+        {dirtyIds.length > 0 && !isLockedForMe && (
           <button
             type="button"
             onClick={handleSaveAllDirty}
@@ -722,7 +1243,7 @@ export function SelfAssessmentView({
                     }`}
                   >
                     <span className="font-semibold">
-                      Catatan Ketua Tim ({ind.assessment.validatedBy ?? 'Admin'}):{' '}
+                      Catatan Tim ZI ({ind.assessment.validatedBy ?? 'Approver'}):{' '}
                     </span>
                     {ind.assessment.validatorNote}
                   </div>
@@ -742,8 +1263,11 @@ export function SelfAssessmentView({
                           <button
                             key={opt.value}
                             type="button"
+                            disabled={isLockedForMe}
                             onClick={() => handleStatusChange(ind.id, opt.value)}
-                            className={`px-4 py-2.5 sm:py-2 rounded-md text-xs font-semibold transition-colors whitespace-nowrap cursor-pointer ${
+                            className={`px-4 py-2.5 sm:py-2 rounded-md text-xs font-semibold transition-colors whitespace-nowrap disabled:cursor-not-allowed ${
+                              isLockedForMe && !active ? 'opacity-45' : 'cursor-pointer'
+                            } ${
                               active
                                 ? opt.value === 'ya'
                                   ? 'bg-[#1E9E4A] text-white'
@@ -792,6 +1316,7 @@ export function SelfAssessmentView({
                               min={0}
                               max={100}
                               step={1}
+                              disabled={isLockedForMe}
                               value={d.score}
                               onChange={(e) => {
                                 const val = Math.max(
@@ -801,7 +1326,7 @@ export function SelfAssessmentView({
                                 updateDraft(ind.id, { score: val });
                               }}
                               aria-label={`Angka nilai pemenuhan ${ind.id}`}
-                              className="w-16 h-9 px-2 rounded-md border border-[#C6D4CB] text-right font-mono text-sm font-bold text-[#0A5A2E] focus:outline-none focus:border-[#0E7A3E]"
+                              className="w-16 h-9 px-2 rounded-md border border-[#C6D4CB] text-right font-mono text-sm font-bold text-[#0A5A2E] focus:outline-none focus:border-[#0E7A3E] disabled:bg-[#F3F6F4] disabled:cursor-not-allowed"
                             />
                             <span className="text-xs text-[#5A5A5A]">/100</span>
                           </div>
@@ -813,11 +1338,12 @@ export function SelfAssessmentView({
                           min={0}
                           max={100}
                           step={1}
+                          disabled={isLockedForMe}
                           value={d.score}
                           onChange={(e) =>
                             updateDraft(ind.id, { score: Number(e.target.value) })
                           }
-                          className="w-full mozaig-slider bg-[#DCE6E0] accent-[#0E7A3E]"
+                          className="w-full mozaig-slider bg-[#DCE6E0] accent-[#0E7A3E] disabled:opacity-60 disabled:cursor-not-allowed"
                         />
 
                         <div className="flex items-center gap-1.5 flex-wrap">
@@ -825,8 +1351,9 @@ export function SelfAssessmentView({
                             <button
                               key={g.grade}
                               type="button"
+                              disabled={isLockedForMe}
                               onClick={() => updateDraft(ind.id, { score: g.score })}
-                              className={`px-2.5 py-1.5 rounded text-[11px] font-mono font-semibold border transition-colors cursor-pointer whitespace-nowrap ${
+                              className={`px-2.5 py-1.5 rounded text-[11px] font-mono font-semibold border transition-colors whitespace-nowrap disabled:opacity-55 disabled:cursor-not-allowed cursor-pointer ${
                                 d.score === g.score
                                   ? 'bg-[#0E7A3E] text-white border-[#0E7A3E]'
                                   : 'bg-white text-[#1A1A1A] border-[#C6D4CB] hover:border-[#0E7A3E]'
@@ -859,6 +1386,7 @@ export function SelfAssessmentView({
                               min={0}
                               max={100}
                               step={1}
+                              disabled={isLockedForMe}
                               value={d.reformScore}
                               onChange={(e) => {
                                 const val = Math.max(
@@ -868,7 +1396,7 @@ export function SelfAssessmentView({
                                 updateDraft(ind.id, { reformScore: val });
                               }}
                               aria-label={`Angka nilai reform ${ind.id}`}
-                              className="w-16 h-9 px-2 rounded-md border border-[#C6D4CB] text-right font-mono text-sm font-bold text-[#85660C] focus:outline-none focus:border-[#C9A227]"
+                              className="w-16 h-9 px-2 rounded-md border border-[#C6D4CB] text-right font-mono text-sm font-bold text-[#85660C] focus:outline-none focus:border-[#C9A227] disabled:bg-[#F3F6F4] disabled:cursor-not-allowed"
                             />
                             <span className="text-xs text-[#5A5A5A]">/100</span>
                           </div>
@@ -880,11 +1408,12 @@ export function SelfAssessmentView({
                           min={0}
                           max={100}
                           step={1}
+                          disabled={isLockedForMe}
                           value={d.reformScore}
                           onChange={(e) =>
                             updateDraft(ind.id, { reformScore: Number(e.target.value) })
                           }
-                          className="w-full mozaig-slider slider-gold bg-[#F3E7C2]"
+                          className="w-full mozaig-slider slider-gold bg-[#F3E7C2] disabled:opacity-60 disabled:cursor-not-allowed"
                         />
 
                         <div className="flex items-center gap-1.5 flex-wrap">
@@ -892,8 +1421,9 @@ export function SelfAssessmentView({
                             <button
                               key={g.grade}
                               type="button"
+                              disabled={isLockedForMe}
                               onClick={() => updateDraft(ind.id, { reformScore: g.score })}
-                              className={`px-2.5 py-1.5 rounded text-[11px] font-mono font-semibold border transition-colors cursor-pointer whitespace-nowrap ${
+                              className={`px-2.5 py-1.5 rounded text-[11px] font-mono font-semibold border transition-colors whitespace-nowrap disabled:opacity-55 disabled:cursor-not-allowed cursor-pointer ${
                                 d.reformScore === g.score
                                   ? 'bg-[#C9A227] text-[#1A1A1A] border-[#A88218]'
                                   : 'bg-white text-[#1A1A1A] border-[#C6D4CB] hover:border-[#C9A227]'
@@ -920,12 +1450,13 @@ export function SelfAssessmentView({
                         id={`evidence-${ind.id}`}
                         rows={3}
                         maxLength={2000}
+                        disabled={isLockedForMe}
                         value={d.evidenceNote}
                         onChange={(e) =>
                           updateDraft(ind.id, { evidenceNote: e.target.value })
                         }
                         placeholder="Tulis nomor SK, berita acara, notulen rapat, atau ringkasan bukti dukung..."
-                        className="w-full rounded-lg border border-[#C6D4CB] bg-white px-3.5 py-2.5 text-sm text-[#1A1A1A] placeholder:text-slate-400 focus:outline-none focus:border-[#0E7A3E] focus:ring-2 focus:ring-[#0E7A3E]/15"
+                        className="w-full rounded-lg border border-[#C6D4CB] bg-white px-3.5 py-2.5 text-sm text-[#1A1A1A] placeholder:text-slate-400 focus:outline-none focus:border-[#0E7A3E] focus:ring-2 focus:ring-[#0E7A3E]/15 disabled:bg-[#F3F6F4] disabled:text-[#3E4C43] disabled:cursor-not-allowed"
                       />
                     </div>
                     <div>
@@ -939,12 +1470,13 @@ export function SelfAssessmentView({
                         id={`followup-${ind.id}`}
                         rows={3}
                         maxLength={2000}
+                        disabled={isLockedForMe}
                         value={d.followUpNote}
                         onChange={(e) =>
                           updateDraft(ind.id, { followUpNote: e.target.value })
                         }
                         placeholder="Tuliskan rencana perbaikan, tenggat, atau langkah tindak lanjut..."
-                        className="w-full rounded-lg border border-[#C6D4CB] bg-white px-3.5 py-2.5 text-sm text-[#1A1A1A] placeholder:text-slate-400 focus:outline-none focus:border-[#0E7A3E] focus:ring-2 focus:ring-[#0E7A3E]/15"
+                        className="w-full rounded-lg border border-[#C6D4CB] bg-white px-3.5 py-2.5 text-sm text-[#1A1A1A] placeholder:text-slate-400 focus:outline-none focus:border-[#0E7A3E] focus:ring-2 focus:ring-[#0E7A3E]/15 disabled:bg-[#F3F6F4] disabled:text-[#3E4C43] disabled:cursor-not-allowed"
                       />
                     </div>
                   </div>
@@ -963,25 +1495,34 @@ export function SelfAssessmentView({
                           {toast}
                         </span>
                       )}
-                      <button
-                        type="button"
-                        onClick={() => handleSaveSingle(ind)}
-                        disabled={savingId === ind.id}
-                        className={`inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap cursor-pointer ${
-                          d.dirty || !isFilled
-                            ? 'bg-[#0E7A3E] hover:bg-[#0A5A2E] text-white'
-                            : 'bg-white border border-[#0E7A3E] text-[#0E7A3E] hover:bg-[#F1F8F4]'
-                        }`}
-                      >
-                        <Save className="w-3.5 h-3.5" aria-hidden="true" />
-                        <span>
-                          {savingId === ind.id
-                            ? 'Menyimpan...'
-                            : isFilled
-                              ? 'Simpan Perubahan'
-                              : 'Simpan Indikator'}
+                      {isLockedForMe ? (
+                        <span className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-[#EDF4EF] border border-[#C6D9CD] text-xs font-semibold text-[#0A5A2E]">
+                          <Lock className="w-3.5 h-3.5" aria-hidden="true" />
+                          {lock?.status === 'unlock_requested'
+                            ? 'Menunggu Approval Edit'
+                            : 'Terkunci (Final)'}
                         </span>
-                      </button>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => handleSaveSingle(ind)}
+                          disabled={savingId === ind.id}
+                          className={`inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap cursor-pointer ${
+                            d.dirty || !isFilled
+                              ? 'bg-[#0E7A3E] hover:bg-[#0A5A2E] text-white'
+                              : 'bg-white border border-[#0E7A3E] text-[#0E7A3E] hover:bg-[#F1F8F4]'
+                          }`}
+                        >
+                          <Save className="w-3.5 h-3.5" aria-hidden="true" />
+                          <span>
+                            {savingId === ind.id
+                              ? 'Menyimpan...'
+                              : isFilled
+                                ? 'Simpan Perubahan'
+                                : 'Simpan Indikator'}
+                          </span>
+                        </button>
+                      )}
                     </div>
                   </div>
                 </div>
@@ -993,7 +1534,7 @@ export function SelfAssessmentView({
                       <div className="flex-1 space-y-2.5">
                         <div className="flex items-center gap-2 text-xs font-bold text-[#0A5A2E]">
                           <ShieldCheck className="w-4 h-4 text-[#C9A227]" aria-hidden="true" />
-                          <span>Validasi Ketua Tim ZI</span>
+                          <span>Validasi Ketua / Sekretaris Tim ZI</span>
                           {!isFilled && (
                             <span className="font-normal text-[#5A5A5A]">
                               (Simpan indikator terlebih dahulu sebelum memvalidasi)
@@ -1043,7 +1584,7 @@ export function SelfAssessmentView({
                               [ind.id]: { ...vd, validatorNote: e.target.value },
                             }))
                           }
-                          placeholder="Catatan Ketua Tim (mis. verifikasi nomor SK atau arahan revisi)..."
+                          placeholder="Catatan Ketua / Sekretaris Tim ZI (mis. verifikasi nomor SK atau arahan revisi)..."
                           className="w-full h-10 px-3.5 rounded-lg border border-[#C6D4CB] bg-white text-sm text-[#1A1A1A] placeholder:text-slate-400 focus:outline-none focus:border-[#0E7A3E] disabled:bg-slate-100"
                         />
                       </div>

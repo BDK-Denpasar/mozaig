@@ -17,15 +17,18 @@ import {
 } from 'lucide-react';
 import { ApiError, mozaigApi } from '../lib/api';
 import { formatNumberId, formatPct } from '../lib/format';
+import { isApproverRole } from '../types/mozaig';
 import type {
   AnnouncementRecord,
   AreaCode,
   DashboardPayload,
   QuarterCode,
+  QuarterLockRecord,
   ReminderRecord,
   SessionUser,
 } from '../types/mozaig';
 import { AnnouncementManagerModal } from './AnnouncementManagerModal';
+import { ApprovalInboxCard } from './ApprovalInboxCard';
 import { AnnouncementTicker, type TickerItem } from './AnnouncementTicker';
 import {
   BRAND_ASSETS,
@@ -78,10 +81,11 @@ export function BerandaView({
   onOpenKalender,
   onUnauthorized,
 }: BerandaViewProps) {
-  const isAdmin = user.role === 'ketua_tim';
+  const isAdmin = isApproverRole(user.role);
   const [data, setData] = useState<DashboardPayload | null>(null);
   const [announcements, setAnnouncements] = useState<AnnouncementRecord[]>([]);
   const [reminders, setReminders] = useState<ReminderRecord[]>([]);
+  const [quarterLocks, setQuarterLocks] = useState<QuarterLockRecord[]>([]);
   const [showAnnModal, setShowAnnModal] = useState(false);
   const [loading, setLoading] = useState(true);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -101,7 +105,7 @@ export function BerandaView({
     setLoading(true);
     setErrorMsg(null);
     try {
-      const [res, schedRes, annRes] = await Promise.all([
+      const [res, schedRes, annRes, lockRes] = await Promise.all([
         mozaigApi.getDashboard(activeQuarter),
         mozaigApi.getSchedule().catch(() => ({
           quarters: [],
@@ -111,10 +115,14 @@ export function BerandaView({
         mozaigApi.getAnnouncements().catch(() => ({
           announcements: [] as AnnouncementRecord[],
         })),
+        mozaigApi.getQuarterLocks().catch(() => ({
+          locks: [] as QuarterLockRecord[],
+        })),
       ]);
       setData(res);
       setReminders(schedRes.reminders);
       setAnnouncements(annRes.announcements);
+      setQuarterLocks(lockRes.locks);
     } catch (err) {
       if (err instanceof ApiError && err.status === 401) {
         onUnauthorized();
@@ -325,6 +333,17 @@ export function BerandaView({
           <AlertTriangle className="w-4 h-4 shrink-0" aria-hidden="true" />
           <span>{errorMsg}</span>
         </div>
+      )}
+
+      {/* Pending Unlock Approval Inbox for Sekretaris / Ketua Tim ZI */}
+      {isAdmin && (
+        <ApprovalInboxCard
+          locks={quarterLocks}
+          onRefresh={loadSummary}
+          onOpenArea={onOpenAreaAssessment}
+          onUnauthorized={onUnauthorized}
+          compact
+        />
       )}
 
       {/* Unfilled Area 0% Alert if present */}
