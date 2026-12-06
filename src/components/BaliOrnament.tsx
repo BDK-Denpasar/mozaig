@@ -4,9 +4,9 @@ interface LogoProps {
 
 
 export const BRAND_ASSETS = {
-  kemenag: `${import.meta.env.BASE_URL}assets/logo-kemenag-bdk.png`,
-  bdkBisa: `${import.meta.env.BASE_URL}assets/logo-bdk-bisa.png`,
-  gedungBdk: `${import.meta.env.BASE_URL}assets/gedung-bdk-denpasar.jpg`,
+  kemenag: `${import.meta.env.BASE_URL}assets/logo%20kementerian%20agama.png`,
+  bdkBisa: `${import.meta.env.BASE_URL}assets/logo%20bdk%20bis.jpeg`,
+  gedungBdk: `${import.meta.env.BASE_URL}assets/kantor123.png`,
 } as const;
 
 /**
