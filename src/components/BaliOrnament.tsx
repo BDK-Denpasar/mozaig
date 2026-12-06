@@ -2,10 +2,11 @@ interface LogoProps {
   className?: string;
 }
 
+
 export const BRAND_ASSETS = {
-  kemenag: '/assets/aistudio/Screenshot_2026-11-28-16-37-57-138_com.miui.gallery_3081b226.jpg',
-  bdkBisa: '/assets/aistudio/Screenshot_2026-11-28-16-38-06-868_com.miui.gallery_17449da3.jpg',
-  gedungBdk: '/assets/aistudio/kantor123_3a8e2879.png',
+  kemenag: `${import.meta.env.BASE_URL}assets/logo-kemenag-bdk.png`,
+  bdkBisa: `${import.meta.env.BASE_URL}assets/logo-bdk-bisa.png`,
+  gedungBdk: `${import.meta.env.BASE_URL}assets/gedung-bdk-denpasar.jpg`,
 } as const;
 
 /**
